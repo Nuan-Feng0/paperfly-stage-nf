@@ -1,5 +1,10 @@
 <div align="center">
 
+# NF 版说明
+- 这是从 `businiaoyo/paperfly-stage` Fork 的改版；
+- 包名 `cn.paperfly.workbench.nf`，与官方版共存；
+- 基于businiaoyo/paperfly-stage(飞书工作台)衍生版（包名 cn.paperfly.workbench.nf），最大特点是在官方的基础上优化了多开挂机体验。如分身管理、息屏挂机、分辨率 / DPI 修改与强制横竖屏、功耗浮窗等。遵循上游许可证，如有侵权，联系删除。
+
 # 纸飞工作台 · PaperFly Stage
 
 <p><strong>简体中文</strong> &nbsp;·&nbsp; <a href="README_EN.md">English</a></p>
