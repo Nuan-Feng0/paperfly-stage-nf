@@ -285,7 +285,7 @@ final class ViewportPlanner {
             int deviceWidth,
             int deviceHeight,
             int displayDensity) {
-        if (planned == null || allowDensityChange || previousDensity < 100) return planned;
+        if (planned == null || allowDensityChange || previousDensity < 48) return planned;
         int clampedPrevious = clampDpi(previousDensity);
         if (planned.density == clampedPrevious) return planned;
         if (clampedPrevious > planned.density) {
@@ -318,6 +318,6 @@ final class ViewportPlanner {
     }
 
     private static int clampDpi(int dpi) {
-        return Math.max(100, Math.min(640, dpi));
+        return Math.max(48, Math.min(1000, dpi));
     }
 }

@@ -17,27 +17,27 @@ final class CanvasSize {
     static CanvasSize from(int width,int height,int density){
         if(width<=0||height<=0||density<=0)throw new IllegalArgumentException("显示器尺寸无效");
         float scale=Math.min(1f,1920f/Math.max(width,height));
-        return new CanvasSize(Math.max(320,Math.round(width*scale/2)*2),Math.max(320,Math.round(height*scale/2)*2),Math.max(100,Math.min(640,Math.round(density*scale))));
+        return new CanvasSize(Math.max(96,Math.round(width*scale/2)*2),Math.max(96,Math.round(height*scale/2)*2),Math.max(48,Math.min(1000,Math.round(density*scale))));
     }
     static CanvasSize pane(int width,int height,int density){
         CanvasSize size=from(width,height,density);
-        int comfortable=Math.max(100,Math.min(size.density,size.width*160/360));
+        int comfortable=Math.max(48,Math.min(size.density,size.width*160/360));
         return new CanvasSize(size.width,size.height,comfortable);
     }
     static CanvasSize nativePaneWithin(int width,int height,int density,int cardWidth,int cardHeight){
         if(width<=0||height<=0||density<=0||cardWidth<=0||cardHeight<=0)throw new IllegalArgumentException("显示器尺寸无效");
         float scale=Math.min(1f,3200f/Math.max(Math.max(cardWidth,cardHeight),Math.max(width,height)));
-        int w=Math.max(320,((int)(width*scale/2))*2),h=Math.max(320,((int)(height*scale/2))*2);
-        int dpi=Math.max(100,Math.min(640,Math.round(density*scale)));
-        return new CanvasSize(w,h,Math.max(100,Math.min(dpi,w*160/360)));
+        int w=Math.max(96,((int)(width*scale/2))*2),h=Math.max(96,((int)(height*scale/2))*2);
+        int dpi=Math.max(48,Math.min(1000,Math.round(density*scale)));
+        return new CanvasSize(w,h,Math.max(48,Math.min(dpi,w*160/360)));
     }
     /** Members share their card's pixel scale so removing a neighbour only expands the viewport. */
     static CanvasSize paneWithin(int width,int height,int density,int cardWidth,int cardHeight){
         if(width<=0||height<=0||density<=0||cardWidth<=0||cardHeight<=0)throw new IllegalArgumentException("显示器尺寸无效");
         float scale=Math.min(1f,1920f/Math.max(Math.max(cardWidth,cardHeight),Math.max(width,height)));
-        int w=Math.max(320,Math.round(width*scale/2)*2),h=Math.max(320,Math.round(height*scale/2)*2);
-        int dpi=Math.max(100,Math.min(640,Math.round(density*scale)));
-        return new CanvasSize(w,h,Math.max(100,Math.min(dpi,w*160/360)));
+        int w=Math.max(96,Math.round(width*scale/2)*2),h=Math.max(96,Math.round(height*scale/2)*2);
+        int dpi=Math.max(48,Math.min(1000,Math.round(density*scale)));
+        return new CanvasSize(w,h,Math.max(48,Math.min(dpi,w*160/360)));
     }
     static int stableBufferEdge(int width,int height,float density,int windowCount,cn.paperfly.workbench.model.WorkspaceStyle style){
         int edge=1920;
@@ -56,13 +56,13 @@ final class CanvasSize {
     }
     /** Increasing space doesn't require a density change (which relaunches many Android apps). */
     CanvasSize preservingDensityOnExpansion(int oldWidth,int oldHeight,int oldDensity){
-        return width>=oldWidth&&height>=oldHeight&&density>oldDensity&&oldDensity>=100
+        return width>=oldWidth&&height>=oldHeight&&density>oldDensity&&oldDensity>=48
                 ?new CanvasSize(width,height,oldDensity,portraitCompatibility):this;
     }
     static CanvasSize workspace(int width,int height,int density,int primaryLeft){
         if(primaryLeft<0||primaryLeft>=width)throw new IllegalArgumentException("主窗口区域无效");
         CanvasSize device=from(width,height,density);
-        int appWidth=Math.max(320,Math.round((width-primaryLeft)*(device.width/(float)width)/2)*2);
+        int appWidth=Math.max(96,Math.round((width-primaryLeft)*(device.width/(float)width)/2)*2);
         return new CanvasSize(appWidth,device.height,device.density);
     }
 }

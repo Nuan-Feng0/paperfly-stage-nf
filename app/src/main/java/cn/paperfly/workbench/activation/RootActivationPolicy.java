@@ -19,7 +19,7 @@ final class RootActivationPolicy {
 
     private boolean autoAttempted;
 
-    static boolean supported(int sdk, boolean primaryUser) { return sdk >= 34 && primaryUser; }
+    static boolean supported(int sdk, boolean primaryUser) { return sdk >= 30 && primaryUser; }
 
     boolean canStartAutomatically(boolean enabled, boolean verifiedBefore, boolean connected) {
         return enabled && verifiedBefore && !connected && !autoAttempted;

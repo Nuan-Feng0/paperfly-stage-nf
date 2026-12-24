@@ -11,9 +11,10 @@ import java.util.concurrent.*;
 final class DockCatalog implements AutoCloseable {
     static final class Asset {final String name;final Drawable icon;final boolean unavailable;Asset(String name,Drawable icon){this(name,icon,false);}Asset(String name,Drawable icon,boolean unavailable){this.name=name;this.icon=icon;this.unavailable=unavailable;}}
     private final Context context;private final ExecutorService reader=Executors.newSingleThreadExecutor();private final Handler main=new Handler(Looper.getMainLooper());
-    private final Map<String,Asset> cache=new HashMap<>();private final Set<String> pending=new HashSet<>();private boolean closed;private int generation;
+    private final Map<String,Asset> cache=new HashMap<>();private final Set<String> pending=new HashSet<>();private boolean closed;private int generation;private int seenOverrides;
     DockCatalog(Context context){this.context=context.getApplicationContext();}
     Asset get(String component, Runnable changed) {
+        if (seenOverrides != NfOverrides.version()) { seenOverrides = NfOverrides.version(); invalidate(); }
         Asset cached = cache.get(component);
         if (cached != null) return cached;
         int requestGeneration = generation;
@@ -28,7 +29,14 @@ final class DockCatalog implements AutoCloseable {
                 Drawable icon = null;
                 try { icon = entry.loadIcon(packages); }
                 catch (RuntimeException ignored) { /* Icons may disappear before a package update is delivered. */ }
-                loaded = new Asset(AppLaunchEntries.label(packages, entry), icon);
+                String label = AppLaunchEntries.label(packages, entry);
+                String pkg = name == null ? null : name.getPackageName();
+                if (pkg != null) {
+                    Drawable custom = NfOverrides.icon(context, pkg, 0);
+                    if (custom != null) icon = custom;
+                    label = NfOverrides.label(context, pkg, 0, label);
+                }
+                loaded = new Asset(label, icon);
             }
             main.post(() -> {
                 if (closed || requestGeneration != generation) return;

@@ -12,7 +12,7 @@ final class WorkbenchIcon extends Drawable {
     enum Kind { BACK, MORE, CLOSE, FULLSCREEN, DOCK_APPS, APPS, COLLECTION, APPEARANCE, SPLIT, SPLIT_HORIZONTAL, MEMORY,
         REMOVE, EXIT, PLUS, CHECK, NEXT, SAVE, RENAME, SHORTCUT, TRASH, IMAGE, MENU, SWITCH_MODE, MULTITASK, LAYOUT_GRID,
         FOLDER, SEARCH, SORT, CHEVRON_DOWN, LIVE, DOCK, KEYBOARD, RESIZE, SCREEN_ON, SIDEBAR, PHYSICAL_SCREEN,
-        RAIL_TOP, RAIL_BOTTOM, RAIL_LEFT, RAIL_RIGHT, RAIL_HIDE, RAIL_TILTED, RAIL_FLAT }
+        RAIL_TOP, RAIL_BOTTOM, RAIL_LEFT, RAIL_RIGHT, RAIL_HIDE, PEN }
     private static final float[] EXPAND_ARROWS = {
         13.5f,10.5f,17,7,  13.5f,7,17,7,  17,7,17,10.5f,
         10.5f,13.5f,7,17,  7,13.5f,7,17,  7,17,10.5f,17
@@ -78,6 +78,8 @@ final class WorkbenchIcon extends Drawable {
                 canvas.drawLine(18.5f,18.5f,12,12,paint);
                 break;
             case SIDEBAR:
+                // 图标提示导航栏在右侧（原左侧图形旋转 180°）。
+                canvas.rotate(180f,12f,12f);
                 canvas.drawRoundRect(3.5f,4.5f,20.5f,19.5f,2.5f,2.5f,paint);
                 canvas.drawLine(9f,4.5f,9f,19.5f,paint);
                 break;
@@ -103,12 +105,6 @@ final class WorkbenchIcon extends Drawable {
                 canvas.drawRoundRect(3.5f,4.5f,20.5f,19.5f,2.6f,2.6f,paint);
                 canvas.drawRoundRect(6.5f,7.5f,17.5f,16.5f,1.4f,1.4f,paint);
                 break;
-            case RAIL_TILTED:
-                line(canvas,5.5f,4.5f,18.5f,7.2f,18.5f,16.8f,5.5f,19.5f,5.5f,4.5f);
-                break;
-            case RAIL_FLAT:
-                canvas.drawRoundRect(5.2f,4.5f,18.8f,19.5f,2.4f,2.4f,paint);
-                break;
             case COLLECTION: canvas.drawRoundRect(3.5f,7.5f,16.5f,20,2.5f,2.5f,paint);line(canvas,7.5f,4,19.5f,4,20.5f,5,20.5f,16.5f);break;
             case FOLDER: line(canvas,4,7,9.5f,7,11.5f,9,20,9,20,18.5f,4,18.5f,4,7);break;
             case SEARCH: canvas.drawCircle(10.5f,10.5f,6,paint);canvas.drawLine(15,15,19.5f,19.5f,paint);break;
@@ -123,6 +119,11 @@ final class WorkbenchIcon extends Drawable {
             case PLUS: canvas.drawLine(5.5f,12,18.5f,12,paint);canvas.drawLine(12,5.5f,12,18.5f,paint);break;
             case CHECK: line(canvas,5,12,10,17,19,7);break;
             case SAVE: canvas.drawRoundRect(4,4,20,20,2.5f,2.5f,paint);canvas.drawRect(8,4,16,9,paint);canvas.drawRect(8,14,16,20,paint);break;
+            case PEN:
+                line(canvas,5.5f,18.5f,7.2f,14.2f,16.5f,4.9f,19.1f,7.5f,9.8f,17.8f,5.5f,18.5f);
+                canvas.drawLine(14.9f,6.6f,17.4f,9.1f,paint);
+                canvas.drawLine(8.8f,15.4f,10.7f,17.3f,paint);
+                break;
             case RENAME: line(canvas,5,15,16,4,20,8,9,19,4,20,5,15);canvas.drawLine(13,7,17,11,paint);break;
             case SHORTCUT: line(canvas,13,4,20,4,20,11);canvas.drawLine(20,4,10,14,paint);line(canvas,8,5,4,5,4,20,19,20,19,16);break;
             case TRASH: line(canvas,5,7,19,7);line(canvas,7,7,8,20,16,20,17,7);line(canvas,9,7,9,4,15,4,15,7);canvas.drawLine(11,10,11,16,paint);canvas.drawLine(14,10,14,16,paint);break;

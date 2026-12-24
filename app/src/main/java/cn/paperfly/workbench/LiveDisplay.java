@@ -1,10 +1,14 @@
 package cn.paperfly.workbench;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.hardware.display.VirtualDisplayConfig;
 import android.os.Build;
+import android.os.Handler;
+import android.system.Os;
 import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
@@ -127,12 +131,77 @@ final class LiveDisplay {
                 ? (activeFlags, allowIgnore) -> createWithConfig(
                         manager, name, width, height, density, surface, activeFlags, refreshRate, allowIgnore, player)
                 : null;
+        if (Build.VERSION.SDK_INT >= 30 && Build.VERSION.SDK_INT < 34) {
+            VirtualDisplay hidden = createWithHiddenConfig(manager, name, width, height, density, surface, flags);
+            if (hidden != null) return new Created(hidden, false);
+        }
         return createConfigOrLegacy(DisplayManager.class, flags, ignoreSize, configCreator,
                 (activeFlags, allowIgnore) -> {
                     VirtualDisplay display = manager.createVirtualDisplay(
                             name, width, height, density, surface, activeFlags);
                     return display == null ? null : new Created(display, false);
                 });
+    }
+
+    private static boolean setMainThreadEuid(int uid) {
+        try {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                Os.seteuid(uid);
+                return true;
+            }
+            java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            boolean[] ok = new boolean[1];
+            new Handler(android.os.Looper.getMainLooper()).post(() -> {
+                try { Os.seteuid(uid); ok[0] = true; }
+                catch (Throwable error) { Log.w("WorkbenchLive", "euid switch failed", error); }
+                finally { done.countDown(); }
+            });
+            done.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            return ok[0];
+        } catch (Throwable error) {
+            Log.w("WorkbenchLive", "euid switch scheduling failed", error);
+            return false;
+        }
+    }
+
+    private static VirtualDisplay createWithHiddenConfig(DisplayManager manager, String name, int width, int height,
+            int density, Surface surface, int flags) {
+        if (Build.VERSION.SDK_INT < 30 || Build.VERSION.SDK_INT >= 34) return null;
+        try {
+            Class<?> configClass = Class.forName("android.hardware.display.VirtualDisplayConfig");
+            Class<?> builderClass = Class.forName("android.hardware.display.VirtualDisplayConfig$Builder");
+            Object builder = builderClass.getConstructor(String.class, int.class, int.class, int.class)
+                    .newInstance(name, width, height, density);
+            builderClass.getMethod("setFlags", int.class).invoke(builder, flags);
+            builderClass.getMethod("setSurface", Surface.class).invoke(builder, surface);
+            Object config = builderClass.getMethod("build").invoke(builder);
+            Class<?> globalClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object global = globalClass.getMethod("getInstance").invoke(null);
+            java.lang.reflect.Method create;
+            try {
+                create = globalClass.getMethod("createVirtualDisplay", Context.class,
+                        android.media.projection.MediaProjection.class, configClass,
+                        VirtualDisplay.Callback.class, Handler.class, Context.class);
+            } catch (NoSuchMethodException notPublic) {
+                create = globalClass.getDeclaredMethod("createVirtualDisplay", Context.class,
+                        android.media.projection.MediaProjection.class, configClass,
+                        VirtualDisplay.Callback.class, Handler.class, Context.class);
+                create.setAccessible(true);
+            }
+            Context base = PrivilegedServiceContext.create(false);
+            boolean switched = Os.geteuid() == 0 && setMainThreadEuid(1000);
+            VirtualDisplay display;
+            try {
+                display = (VirtualDisplay) create.invoke(global, base, null, config, null, null, base);
+            } finally {
+                if (switched) setMainThreadEuid(0);
+            }
+            if (display != null) logInfo("Created virtual display with null owner for privileged helper");
+            return display;
+        } catch (Throwable unavailable) {
+            Log.w("WorkbenchLive", "Hidden config virtual display path unavailable", unavailable);
+            return null;
+        }
     }
 
     static <T> T createConfigOrLegacy(Class<?> displayManagerClass, int flags, boolean ignoreSize,
@@ -214,7 +283,7 @@ final class LiveDisplay {
             return createWithConfig(manager, name, width, height, density, surface, flags, refreshRate,
                     ignoreSize, null);
         }
-        if (listening && display != null) listener.bind(display.getDisplay());
+        if (listening && display != null) listener.bind(display.getDisplay().getDisplayId());
         return display == null ? null : new Created(display, ignoreApplied);
     }
 
@@ -226,3 +295,9 @@ final class LiveDisplay {
         return (display.getDisplay().getFlags() & Display.FLAG_SECURE) != 0;
     }
 }
+
+
+
+
+
+

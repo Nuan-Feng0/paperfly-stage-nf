@@ -46,6 +46,10 @@ final class WorkbenchUi {
     static Drawable panel(Context c,float radius){
         return glass(c,radius,0xee1a1d22,0xf5111317,RIM,0x14ffffff);
     }
+    /** 系统悬浮窗菜单用：背景是任意第三方画面，需更高遮挡度保证文字可读。 */
+    static Drawable overlayPanel(Context c,float radius){
+        return glass(c,radius,0xfb1a1d22,0xfe111317,RIM,0x14ffffff);
+    }
     static GradientDrawable field(Context c,float radius){
         GradientDrawable background=shape(c,FIELD,radius);
         background.setStroke(Math.max(1,dp(c,.75f)),LINE);
@@ -136,19 +140,26 @@ final class WorkbenchUi {
         toggle.setSwitchMinWidth(trackW);
     }
     static SeekBar slider(Context c,LinearLayout box,String label,int initial,int min,int max,String suffix){
+        return slider(c,box,label,initial,min,max,suffix,null);
+    }
+    static SeekBar slider(Context c,LinearLayout box,String label,int initial,int min,int max,String suffix,java.util.function.IntConsumer onProgress){
         LinearLayout row=new LinearLayout(c);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(c,4),0,dp(c,4),0);
         row.addView(text(c,label,14,INK),new LinearLayout.LayoutParams(0,-2,1));
         TextView value=text(c,"",12,INK);value.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         value.setPadding(dp(c,9),dp(c,3),dp(c,9),dp(c,3));value.setBackground(shape(c,TILE,99));row.addView(value);box.addView(row);
         SeekBar bar=new SeekBar(c);bar.setMax(max-min);bar.setProgress(initial-min);bar.setProgressTintList(ColorStateList.valueOf(ACCENT));bar.setThumbTintList(ColorStateList.valueOf(0xffffffff));bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x30ffffff));bar.setContentDescription(label);box.addView(bar,new LinearLayout.LayoutParams(-1,dp(c,46)));
-        Runnable update=()->value.setText((bar.getProgress()+min)+suffix);update.run();bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int p,boolean user){update.run();}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});return bar;
+        Runnable update=()->value.setText((bar.getProgress()+min)+suffix);update.run();bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int p,boolean user){update.run();if(user&&onProgress!=null)onProgress.accept(p+min);}public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}});return bar;
     }
     static final class Choices extends LinearLayout {
+        private final android.graphics.drawable.Drawable[] icons;
         private int selected;private final Button[] buttons;private final java.util.function.IntConsumer onSelect;
-        Choices(Context c,String[] labels,int initial){this(c,labels,initial,null);}
-        Choices(Context c,String[] labels,int initial,java.util.function.IntConsumer onSelect){super(c);this.onSelect=onSelect;setPadding(dp(c,4),dp(c,4),dp(c,4),dp(c,4));setBackground(field(c,14));buttons=new Button[labels.length];
-            for(int i=0;i<labels.length;i++){final int index=i;Button b=button(c,labels[i],false);b.setTextSize(12);b.setPadding(dp(c,4),0,dp(c,4),0);b.setMinHeight(dp(c,38));b.setMinimumHeight(dp(c,38));buttons[i]=b;addView(b,new LayoutParams(0,dp(c,40),1));b.setOnClickListener(v->select(index,true));}select(initial,false);}
+        Choices(Context c,String[] labels,int initial){this(c,labels,initial,null,null);}
+        Choices(Context c,String[] labels,int initial,java.util.function.IntConsumer onSelect){this(c,labels,initial,onSelect,null);}
+        Choices(Context c,String[] labels,int initial,java.util.function.IntConsumer onSelect,android.graphics.drawable.Drawable[] icons){super(c);this.onSelect=onSelect;this.icons=icons;setPadding(dp(c,4),dp(c,4),dp(c,4),dp(c,4));setBackground(field(c,14));buttons=new Button[labels.length];
+            int h=icons!=null?dp(c,50):dp(c,40);
+            for(int i=0;i<labels.length;i++){final int index=i;Button b=button(c,labels[i],false);b.setTextSize(12);b.setPadding(dp(c,4),0,dp(c,4),0);b.setMinHeight(h);b.setMinimumHeight(h);if(icons!=null&&i<icons.length&&icons[i]!=null){b.setCompoundDrawablesWithIntrinsicBounds(null,icons[i],null,null);b.setCompoundDrawablePadding(dp(c,2));}buttons[i]=b;addView(b,new LayoutParams(0,dp(c,icons!=null?52:40),1));b.setOnClickListener(v->select(index,true));}select(initial,false);}
         int selected(){return selected;}
-        private void select(int value,boolean notify){selected=value;for(int i=0;i<buttons.length;i++){boolean active=i==value;buttons[i].setSelected(active);buttons[i].setTextColor(active?ON_ACCENT:MUTED);buttons[i].setBackground(touch(getContext(),active?ACCENT:0,10));}if(notify&&onSelect!=null)onSelect.accept(value);}
+        void setSelected(int value){if(value>=0&&value<buttons.length)select(value,false);}
+        private void select(int value,boolean notify){selected=value;for(int i=0;i<buttons.length;i++){boolean active=i==value;buttons[i].setSelected(active);buttons[i].setTextColor(active?ON_ACCENT:MUTED);buttons[i].setBackground(touch(getContext(),active?ACCENT:0,10));if(icons!=null)buttons[i].setCompoundDrawableTintList(ColorStateList.valueOf(active?ON_ACCENT:MUTED));}if(notify&&onSelect!=null)onSelect.accept(value);}
     }
 }

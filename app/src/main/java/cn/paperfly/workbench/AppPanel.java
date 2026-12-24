@@ -372,6 +372,20 @@ final class AppPanel extends Dialog {
         return done;
     }
 
+    /** 长按应用行：打开 NF 二级菜单（一级菜单保留在下面但不响应操作）。 */
+    private void openAppMenu(String component, int userId, String label) {
+        if (component == null || component.isEmpty()) return;
+        if (!host.supportsClones()) {
+            Toast.makeText(activity, "这台设备没有分身能力", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String shown = label == null || label.isEmpty() ? component : label;
+        activity.getWindow().getDecorView().post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            NfPanels.showAppMenu(activity, component, userId, shown);
+        });
+    }
+
     private void addSearchControls() {
         searchRow = row();
         search = new EditText(activity);
@@ -885,7 +899,7 @@ final class AppPanel extends Dialog {
         if (folder) caption = value ? "↑↓ 调整文件夹应用顺序" : "已固定的应用将在保存后移入此文件夹";
         else if (pinning) caption = value ? "↑↓ 调整固定顺序 · 移除仅取消固定" : "";
         else if (choosing()) caption = value ? "点名称设为默认主应用 · ↑↓ 调整顺序" : "点图标选择或取消，选好后保存组合";
-        else caption = value ? "点应用切换主窗 · ↑↓ 排序 · 移除只退出工作台" : "";
+        else caption = value ? "点应用切换主窗 · ↑↓ 排序 · 移除只退出工作台" : "N: 长按编辑应用/修改分身";
         hint.setText(caption);
         updateHintVisibility();
         updateIndex();
@@ -1043,7 +1057,7 @@ final class AppPanel extends Dialog {
         private final View badge;
         private final TextView name;
         private final FrameLayout iconBox;
-        private String component, key, renderedKey;
+        private String component, key, renderedKey, label;
         private AppCatalog.IconState renderedState;
         private int renderedVersion = -1;
         private int userId;
@@ -1090,6 +1104,10 @@ final class AppPanel extends Dialog {
                 addView(name,new LinearLayout.LayoutParams(-1,dp(26)));
             }
             setOnClickListener(v -> launchOrChoose());
+            setOnLongClickListener(v -> {
+                openAppMenu(component, userId, label);
+                return true;
+            });
         }
 
         void bind(AppCatalog.Entry entry) {
@@ -1100,6 +1118,7 @@ final class AppPanel extends Dialog {
             component = entry.component;
             key = entry.key;
             userId = entry.userId;
+            label = entry.name;
             name.setText(entry.name);
             int height = tileHeight();
             // GridView marks its first measurement tile for attachment in these layout params.
@@ -1228,6 +1247,11 @@ final class AppPanel extends Dialog {
             up.setOnClickListener(v -> { host.move(item.id,-1); refresh(); });
             down.setOnClickListener(v -> { host.move(item.id,1); refresh(); });
             remove.setOnClickListener(v -> { host.remove(item.id); refresh(); });
+            setOnLongClickListener(v -> {
+                if (item == null) return false;
+                openAppMenu(item.component, item.userId, item.name);
+                return true;
+            });
             if (bounded) {
                 LinearLayout.LayoutParams moveLp = new LinearLayout.LayoutParams(dp(32), dp(32));
                 moveLp.setMarginEnd(dp(6));

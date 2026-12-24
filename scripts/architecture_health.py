@@ -43,15 +43,14 @@ ROOT_CLASSES = {
     'update': {'SoftwareUpdateActivity'},
     'stage': set('''
         EdgeBackGesture GestureWindowCallback HostTouchLayer InputFocusGate LiveDisplayMirror LiveMirrorPolicy MultitouchGesture
-        PowerOverlayView RailActivityPolicy RailLazyLoadPolicy SceneDiagnosticsQueue
-        ScreenOffPolicy ScreenOnPolicy StageActivity
+        PhysicalHandoffPreview PowerOverlayView RailActivityPolicy RailLazyLoadPolicy ScreenOnPolicy StageActivity
         StageBackGesture StageKeyboard StageReclaimPolicy StageReenterPolicy StageRefreshRatePolicy
         StageRotationController StageTouchGestures WindowLoadQueue
     '''.split()),
     'service': set('''
         ActivityProbePolicy AppCapabilityProfiler AppCapabilitySignals AppLockPolicy
         CornerEntryPolicy CornerWindowGuard CrossAppLaunchPolicy DesktopGesture DesktopGestureMonitor
-        CloneDirectLaunch DesktopTouchPanel EmptyDisplayRecovery InputPolicy LiveActivityLayout LiveCanvasArea
+        DesktopTouchPanel EmptyDisplayRecovery InputPolicy LenovoCloneLaunch LiveActivityLayout LiveCanvasArea
         LiveCanvasPolicy LiveCanvasSync LiveDisplay LiveFocusPolicy LiveInputCompatibility
         LiveInputSync LiveKeyCoordinator LiveLaunchPolicy LiveBrightness PlayerBrightness LivePower LiveSecureWindowWatcher
         LiveStageCleanup LiveTaskCompat LiveTaskHandoff LiveTaskOrientationWatcher
@@ -75,10 +74,9 @@ ROOT_CLASSES = {
         ImeCompatBanner InsetBackdropHost MemorySamplingPolicy ParallelControlsPresentation
         ParallelDividers ParallelDividerMenu ParallelDockGesture ParallelDockHandle ParallelDropFeedback
         ParallelEdgeDrop ParallelEdgeGesture ParallelLayoutPicker ParallelSlotPicker ParallelWindowControls
-        PickerBackdrop PortraitLayoutHint PreviewCopy RailAppBadge RailFramePreview RailGesture RailRadialMenu
+        PickerBackdrop PortraitLayoutHint RailAppBadge RailFramePreview RailGesture RailRadialMenu
         SecureWindowBanner ShortcutsPanel SplitCardPanel SplitDivider SplitResizeOverlay SplitWindowMenu StageControls
-        StageDock StageLoadingView StageMenu StageMenuCustomization StageMenuCustomizerPanel
-        StageMenuPresentation StageMorePanel StageScene
+        StageDock StageLoadingView StageMenu StageMenuPresentation StageMorePanel StageScene
         TopRailHandle TransitionScale WallpaperBackdrop WindowArrangementPanel WindowArrangementPreview WindowChrome
         WorkbenchDialog WorkbenchIcon WorkbenchUi WorkspaceBackground WorkspaceLabels
         WorkspaceStylePanel

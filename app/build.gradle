@@ -4,11 +4,11 @@ android {
     namespace 'cn.paperfly.workbench'
     compileSdk 34
     defaultConfig {
-        applicationId 'cn.paperfly.workbench'
+        applicationId 'cn.paperfly.workbench.nf'
         minSdk 29
         targetSdk 34
-        versionCode 144
-        versionName '1.4.19'
+        versionCode 1054
+        versionName '1.4.16-nf54'
         buildConfigField 'String', 'UPDATE_ORIGIN', '""'
     }
     buildFeatures { aidl true; buildConfig true }
@@ -34,3 +34,7 @@ dependencies {
     // JVM implementation of Android's org.json API, only for persistence/migration tests.
     testImplementation 'org.json:json:20240303'
 }
+
+
+
+

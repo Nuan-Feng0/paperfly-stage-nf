@@ -145,6 +145,7 @@ final class AppCatalog {
         return instance;
     }
 
+    private final Context context;
     private final String ownPackage;
     private final Resources resources;
     private final PackageManager packages;
@@ -173,6 +174,7 @@ final class AppCatalog {
     private Transliterator latin;
 
     private AppCatalog(Context context) {
+        this.context = context.getApplicationContext();
         ownPackage = context.getPackageName();
         resources = context.getResources();
         packages = context.getPackageManager();
@@ -293,6 +295,7 @@ final class AppCatalog {
                 } catch (RuntimeException missingLabel) {
                     Log.d("AppCatalog", "Launcher label unavailable for " + component, missingLabel);
                 }
+                name = NfOverrides.label(context, activity.packageName, 0, name);
                 appendDistinct(entries, seen, new Entry(name, component, activity.packageName, name));
             }
             loadClones(version, entries, seen);
@@ -345,7 +348,9 @@ final class AppCatalog {
                 int userId = users.get(i);
                 if (name == null || userId <= 0 || ownPackage.equals(name.getPackageName())) continue;
                 String label = labels.get(i), profile = profiles.get(i);
-                appendDistinct(entries, seen, new Entry(label + " · " + profile,
+                label = NfOverrides.label(context, name.getPackageName(), userId, label);
+                String spaceName = NfOverrides.spaceLabel(context, userId, profile);
+                appendDistinct(entries, seen, new Entry(label + " · " + spaceName,
                         name.flattenToString(), name.getPackageName(), label, userId));
             }
         } catch (Exception error) {
@@ -359,6 +364,8 @@ final class AppCatalog {
     }
 
     IconLookup lookupIcon(String key, String component, Resources resources, boolean request) {
+        Drawable custom = customIcon(key);
+        if (custom != null) return new IconLookup(IconState.READY, custom);
         Icon cached = icons.get(key);
         if (cached != null) {
             return cached.bitmap == null
@@ -384,6 +391,39 @@ final class AppCatalog {
             });
         }
         return IconLookup.LOADING;
+    }
+
+    /** key 形如 "user:包名/类名"；这里按 user + 包名查自定义图标。 */
+    private Drawable customIcon(String key) {
+        if (key == null) return null;
+        int colon = key.indexOf(':');
+        int slash = key.indexOf('/', colon + 1);
+        if (colon <= 0 || slash <= colon) return null;
+        try {
+            int userId = Integer.parseInt(key.substring(0, colon));
+            return NfOverrides.icon(context, key.substring(colon + 1, slash), userId);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    /** 名称或图标被改过：丢掉该应用在本分身的图标缓存，并重载目录让名字也刷新。 */
+    void overrideChanged(String pkg, int userId) {
+        if (pkg == null) return;
+        String prefix = userId + ":" + pkg + "/";
+        iconVersion++;
+        List<String> touched = new ArrayList<>();
+        for (String key : icons.snapshot().keySet()) {
+            if (key.startsWith(prefix)) {
+                icons.remove(key);
+                touched.add(key);
+            }
+        }
+        pendingIcons.keySet().removeIf(key -> key.startsWith(prefix));
+        for (String key : touched) {
+            for (Observer observer : new ArrayList<>(observers)) observer.iconChanged(key);
+        }
+        reload();
     }
 
     private Drawable loadIconDrawable(String component) {
@@ -441,6 +481,23 @@ final class AppCatalog {
         }
     }
 
+    /** 同步取应用当前图标（自定义优先，否则系统图标），给菜单头部这种单个即时场景用。 */
+    Drawable currentIcon(String component, String pkg, int userId) {
+        Drawable custom = NfOverrides.icon(context, pkg, userId);
+        if (custom != null) return custom;
+        return loadIconDrawable(component);
+    }
+
+    /** 图标编辑用：当前图标的 size×size 可涂改位图（没有自定义就先拿系统图标栅格化）。 */
+    Bitmap editableIconBitmap(String component, String pkg, int userId, int size) {
+        if (size <= 0) return null;
+        Drawable custom = NfOverrides.icon(context, pkg, userId);
+        Bitmap bitmap = custom != null ? rasterize(custom, size) : null;
+        if (bitmap == null) bitmap = rasterize(loadIconDrawable(component), size);
+        if (bitmap == null) return null;
+        return bitmap.copy(Bitmap.Config.ARGB_8888, true);
+    }
+
     Map<String, Long> installDates() { return installDates; }
 
     boolean readingInstallDates() { return readingInstalls; }
@@ -470,3 +527,4 @@ final class AppCatalog {
         });
     }
 }
+

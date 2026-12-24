@@ -9,7 +9,7 @@ import java.util.Set;
 
 /** Pure Java decision policy for terminating a closed single window's tasks and background process. */
 final class TaskTerminationPolicy {
-    static final String WORKBENCH_PACKAGE = "cn.paperfly.workbench";
+    static final String WORKBENCH_PACKAGE = BuildConfig.APPLICATION_ID;
 
     private TaskTerminationPolicy() {}
 

@@ -229,6 +229,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onWindowFocusChanged(boolean focused){
         super.onWindowFocusChanged(focused);
+        if(focused)NfResolutionPanel.onHostResume(this);
         if(!focused||!gestureAwaitingFocus||!active||isFinishing()||isDestroyed())return;
         gestureAwaitingFocus=false;
         if(!StageActivity.resumeRetained(this)){
@@ -264,12 +265,12 @@ public final class MainActivity extends Activity {
         workspaceLoaded=false;StageActivity.closeForLaunch();renderEntry();reloadLibrary();if(controller!=null)controller.refresh();
     }
     @Override protected void onStart(){
-        super.onStart();
-        if(resumingRetained){resumingRetained=false;active=true;return;}
+        super.onStart();if(resumingRetained){resumingRetained=false;active=true;return;}
         rootActivation.observe(rootChanged);
         shizukuActivation.addListener(shizukuChanged);
         armAutoEntryFallback();active=true;launching=false;recentLoading=false;routingStage=gestureAwaitingFocus;workspaceLoaded=false;updateEnter();if(controller!=null)controller.refresh();reloadLibrary();
     }
+    @Override protected void onResume(){super.onResume();NfResolutionPanel.onHostResume(this);}
     private void reloadLibrary(){
         int generation=++loadGeneration;
         WorkspacePersistence.get(this).library(loaded->showLibrary(generation,loaded),
@@ -340,6 +341,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onConfigurationChanged(Configuration config){
         super.onConfigurationChanged(config);
+        NfResolutionPanel.onHostConfigurationChanged(this);
         syncAppearance();
         if(home!=null)home.configurationChanged();
         if(activeDialog instanceof AppPanel)((AppPanel)activeDialog).configurationChanged();
@@ -347,7 +349,7 @@ public final class MainActivity extends Activity {
     }
     private void openActivation(){startActivity(new Intent(this,WirelessActivationActivity.class));}
     private void helpPanel(){
-        WorkbenchDialog dialog=new WorkbenchDialog(this,"帮助与设置","纸飞工作台 · "+BuildConfig.VERSION_NAME,400);
+        WorkbenchDialog dialog=new WorkbenchDialog(this,"帮助与设置","纸飞工作台 NF版 · "+BuildConfig.VERSION_NAME,400);
         if(workspaceLoaded){
             dialog.row(WorkbenchIcon.Kind.APPS,getString(R.string.home_reload_policy),
                     reloadPolicyLabel(library.reloadAppPolicy),true,false,this::reloadPolicyPanel);
@@ -357,6 +359,7 @@ public final class MainActivity extends Activity {
         dialog.row(WorkbenchIcon.Kind.PLUS,getString(R.string.home_qs_tile_title),
                 QuickSettingsTilePolicy.subtitle(Build.VERSION.SDK_INT),true,false,()->{dialog.dismiss();requestAddQuickSettingsTile();});
         String updateSource=UpdateClient.usesGitHub()?"从 GitHub 检查并安装新版本":"从 NAS 检查并安装新版本";
+        dialog.row(WorkbenchIcon.Kind.SHORTCUT,"N: NF设置","Escrcpy 键盘、三导航栏常驻、横竖屏无障碍优化",true,false,()->NfSettingsPanel.show(this));
         dialog.row(WorkbenchIcon.Kind.NEXT,"软件更新",updateSource,true,false,()->{dialog.dismiss();startActivity(new Intent(this,SoftwareUpdateActivity.class));});
         dialog.row(WorkbenchIcon.Kind.CHECK,authorized?"连接状态":"激活工作台",authorized?"已连接，可查看激活设置":"在这台平板上完成，无需电脑",true,false,this::openActivation);
         dialog.row(WorkbenchIcon.Kind.SHORTCUT,"USB 激活说明","使用电脑连接平板激活",true,false,this::activation);

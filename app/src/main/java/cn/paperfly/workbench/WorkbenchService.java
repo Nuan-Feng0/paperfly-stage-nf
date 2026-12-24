@@ -228,8 +228,7 @@ public class WorkbenchService extends IWorkbenchService.Stub {
                 if (mode == DesktopGestures.OFF) return true;
                 if (owner == null) return false;
                 try {
-                    gestures = new DesktopGestureMonitor(gestureContext, owner, mode,
-                            this::gestureOwnerDied, this::tryHotReturnFromPhysicalDisplay);
+                    gestures = new DesktopGestureMonitor(gestureContext, owner, mode, this::gestureOwnerDied);
                     gestures.start();
                     return true;
                 } catch (Exception | LinkageError error) {
@@ -240,14 +239,6 @@ public class WorkbenchService extends IWorkbenchService.Stub {
                 }
             }
         } finally { Binder.restoreCallingIdentity(identity); }
-    }
-
-    private synchronized DesktopGestureMonitor.HotReturnResult tryHotReturnFromPhysicalDisplay(
-            CornerEntryPolicy.Target target) {
-        if (target == null || target.desktop() || session == null) {
-            return DesktopGestureMonitor.HotReturnResult.FALLBACK_UNMOVED;
-        }
-        return liveEngine.tryHotReturnFromPhysicalDisplay(target.taskId(), target.packageName());
     }
 
     @Override public synchronized Bundle recentApplications(){
@@ -452,14 +443,6 @@ public class WorkbenchService extends IWorkbenchService.Stub {
         if (token == null || !token.equals(session)) return "会话已结束";
         long identity = Binder.clearCallingIdentity();
         try { return liveEngine.remove(displayId); }
-        finally { Binder.restoreCallingIdentity(identity); }
-    }
-
-    @Override public synchronized Bundle releaseEmptyLiveWindow(int displayId, IBinder token) {
-        checkCaller();
-        if (token == null || !token.equals(session)) throw new SecurityException("工作台会话已结束");
-        long identity = Binder.clearCallingIdentity();
-        try { return liveEngine.releaseEmpty(displayId); }
         finally { Binder.restoreCallingIdentity(identity); }
     }
 

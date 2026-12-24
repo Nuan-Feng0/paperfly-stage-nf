@@ -58,8 +58,10 @@ final class HomeAppAssets implements AutoCloseable {
                         ActivityInfo entry = AppLaunchEntries.find(packages, ComponentName.unflattenFromString(app.component));
                         if (entry != null) {
                             label = AppLaunchEntries.label(packages, entry);
+                            label = NfOverrides.label(context, app.packageName, app.userId, label);
                             try {
-                                Drawable icon = entry.loadIcon(packages);
+                                Drawable icon = NfOverrides.icon(context, app.packageName, app.userId);
+                                if (icon == null) icon = entry.loadIcon(packages);
                                 if (icon != null) {
                                     Bitmap rendered = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
                                     Canvas canvas = new Canvas(rendered);
