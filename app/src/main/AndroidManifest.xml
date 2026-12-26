@@ -69,11 +69,17 @@
         <provider android:name=".update.UpdateApkProvider" android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".activation.WirelessActivationService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+        <activity android:name=".NfBlackHostActivity" android:exported="false"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|uiMode" />
         <service android:name=".NfHangService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="System screen-off hang strategy" />
         </service>
         <service android:name=".NfPowerOverlayService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Floating power monitor over other apps" />
+        </service>
+        <service android:name=".NfKeepService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Auto keep guard for floating ball, resolution, orientation and hang mode" />
         </service>
         <provider android:name=".BridgeProvider"
             android:authorities="${applicationId}.bridge"

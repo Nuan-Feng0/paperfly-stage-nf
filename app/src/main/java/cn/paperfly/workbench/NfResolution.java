@@ -185,18 +185,26 @@ final class NfResolution {
         return m;
     }
 
-    // ---------- 开机重下发 ----------
+    // ---------- 开机重下发 / 自动保持 ----------
 
-    static void reapplyBoot(Context c) {
+    /** 检查已保存的分辨率/DPI 是否仍然生效，不一致就重新下发（待确认的 30 秒窗口内跳过）。 */
+    static boolean ensureApplied(Context c) {
         SharedPreferences p = c.getSharedPreferences(NfRoot.PREFS, 0);
+        if (p.getLong("pending_until", 0L) > 0L) return false;
         String size = p.getString("res_size", "");
         String dpi = p.getString("res_dpi", "");
-        if (size.isEmpty() && dpi.isEmpty()) return;
+        if (size.isEmpty() && dpi.isEmpty()) return false;
         State s = read();
-        if (!s.ok) return;
+        if (!s.ok) return false;
         boolean need = false;
         if (!size.isEmpty() && (!s.sizeForced || !(s.w + "x" + s.h).equals(size))) need = true;
         if (!dpi.isEmpty() && (!s.dpiForced || !String.valueOf(s.dpi).equals(dpi))) need = true;
-        if (need) apply(size, dpi);
+        if (!need) return false;
+        apply(size, dpi);
+        return true;
+    }
+
+    static void reapplyBoot(Context c) {
+        ensureApplied(c);
     }
 }

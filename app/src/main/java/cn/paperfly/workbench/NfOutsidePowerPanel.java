@@ -14,7 +14,7 @@ import android.widget.TextView;
 
 /**
  * 应用外功耗胶囊点开后的主面板：内容对齐应用内「内存与功耗」那一套
- * （N: 屏幕策略 / N: 常驻功耗浮标 / N: 全局自启动 + 实时功耗、系统内存）。
+ * （N: 屏幕策略 / N: 常驻功耗浮标 / N: 自动保持 + 实时功耗、系统内存）。
  * 应用内、外共用 NfScreenStrategy 偏好，状态实时同步；子页仍复用 NfPowerMenu 的设置页。
  */
 final class NfOutsidePowerPanel {
@@ -24,6 +24,7 @@ final class NfOutsidePowerPanel {
         void openSettings();
         void openAutoStart();
         void openStrategy();
+        void openPowerSave();
         void onOverlayStateChanged();
     }
 
@@ -44,20 +45,21 @@ final class NfOutsidePowerPanel {
         dialog.body.addView(powerRows);
 
         final boolean[] syncing = {false};
-        View strategyRow = splitRow("N: 屏幕策略", "打开以应用挂机策略", NfScreenStrategy.enabled(context),
+        View strategyRow = splitRow("N: 屏幕策略", "打开以启用帧数限制", NfScreenStrategy.fpsLimitEnabled(context),
                 host::openStrategy, (checked, sw) -> {
                     if (syncing[0]) return;
-                    String mode = NfScreenStrategy.mode(context);
-                    if (checked && NfScreenStrategy.A.equals(mode) && !Settings.canDrawOverlays(context)) {
-                        syncing[0] = true;
-                        try { sw.setChecked(false); } finally { syncing[0] = false; }
-                        host.toast("A 黑幕假息屏需要悬浮窗权限，请先在应用内授权");
-                        return;
-                    }
-                    NfScreenStrategy.setEnabled(context, checked);
-                    host.toast(checked ? "已开启屏幕策略：" + NfScreenStrategy.modeLabel(mode) : "已关闭屏幕策略");
+                    NfScreenStrategy.setFpsLimitEnabled(context, checked);
+                    host.toast(checked ? "已开启帧数限制" : "已关闭帧数限制");
                 });
         dialog.body.addView(strategyRow);
+
+        View powerRow = splitRow("N: 省电模式", "CPU / GPU / 总线限频档位", NfScreenStrategy.powerSaveOn(context),
+                host::openPowerSave, (checked, sw) -> {
+                    if (syncing[0]) return;
+                    NfScreenStrategy.setPowerSaveOn(context, checked);
+                    host.toast(checked ? "已开启省电模式" : "已关闭省电模式");
+                });
+        dialog.body.addView(powerRow);
 
         View overlayRow = splitRow("N: 常驻功耗浮标", "长按浮标清理内存", NfScreenStrategy.powerOverlayOn(context),
                 host::openSettings, (checked, sw) -> {
@@ -67,10 +69,10 @@ final class NfOutsidePowerPanel {
                 });
         dialog.body.addView(overlayRow);
 
-        View bootRow = splitRow("N: 全局自启动", null, NfScreenStrategy.allAutoStart(context),
+        View bootRow = splitRow("N: 自动保持", null, NfScreenStrategy.allAutoStart(context),
                 host::openAutoStart, (checked, sw) -> {
                     NfScreenStrategy.setAllAutoStart(context, checked);
-                    host.toast(checked ? "已开启全局自启动（三项全开）" : "已关闭全局自启动（三项全关）");
+                    host.toast(checked ? "已开启自动保持（五项全开）" : "已关闭自动保持（五项全关）");
                 });
         dialog.body.addView(bootRow);
 

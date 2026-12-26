@@ -96,12 +96,20 @@ public final class StageActivity extends Activity {
         StageActivity current=active.get();
         if(current==null)return;
         current.main.post(()->{
+            try{current.syncHostRefreshRate(false);}catch(Throwable ignored){}
             if(current.strategySwitch==null)return;
-            boolean on=NfScreenStrategy.enabled(current);
+            boolean on=NfScreenStrategy.fpsLimitEnabled(current);
             if(current.strategySwitch.isChecked()==on)return;
             current.syncingStrategySwitch=true;
             try{current.strategySwitch.setChecked(on);}finally{current.syncingStrategySwitch=false;}
         });
+    }
+
+    /** 帧数限制数值变化后，按新目标重新压低宿主窗口刷新率上限。 */
+    static void refreshHostRefreshRate(){
+        StageActivity current=active.get();
+        if(current==null)return;
+        current.main.post(()->{try{current.syncHostRefreshRate(false);}catch(Throwable ignored){}});
     }
     private void consumePendingMemory(){
         if(!pendingOpenMemory)return;
@@ -3615,12 +3623,24 @@ public final class StageActivity extends Activity {
         button.setFocusable(interactive);
         button.setImportantForAccessibility(interactive?View.IMPORTANT_FOR_ACCESSIBILITY_AUTO:View.IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
+    /** 宿主窗口刷新率上限：开启帧数限制时压到限制值以下，避免宿主高刷把屏幕刷新率顶在最高档导致限制在部分 ROM 不生效。 */
+    private float hostMaxRefreshRate(){
+        float max=LiveDisplay.preferredRefreshRate(WindowCompat.activityDisplay(this));
+        try{
+            if(NfScreenStrategy.fpsLimitEnabled(this)){
+                int target=NfFpsLimit.currentTargetFps(this);
+                if(target>0&&target<max)return (float)target;
+            }
+        }catch(Throwable ignored){}
+        return max;
+    }
+
     private void configureFullscreenWindow(){
         WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
         WindowManager.LayoutParams attributes=getWindow().getAttributes();
         // Keep cutout policy constant so fullscreen does not change the host configuration.
         attributes.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        refreshRatePolicy.setMaxRefreshRate(LiveDisplay.preferredRefreshRate(WindowCompat.activityDisplay(this)));
+        refreshRatePolicy.setMaxRefreshRate(hostMaxRefreshRate());
         long now=SystemClock.uptimeMillis();
         boolean activeMotion=isHostMotionActive();
         float targetRate=paused||stopped||ending?0f:refreshRatePolicy.targetRefreshRate(now,activeMotion);
@@ -3639,7 +3659,7 @@ public final class StageActivity extends Activity {
         android.view.Window window=getWindow();
         if(window==null)return;
         // Sleep can change the available physical modes without a configuration change.
-        if(returningFromStop)refreshRatePolicy.setMaxRefreshRate(LiveDisplay.preferredRefreshRate(WindowCompat.activityDisplay(this)));
+        if(returningFromStop)refreshRatePolicy.setMaxRefreshRate(hostMaxRefreshRate());
         long now=SystemClock.uptimeMillis();
         boolean activeMotion=isHostMotionActive();
         float targetRate=paused||stopped||ending?0f:refreshRatePolicy.targetRefreshRate(now,activeMotion);
@@ -3961,37 +3981,30 @@ public final class StageActivity extends Activity {
         if(memoryDialog!=null&&memoryDialog.isShowing())return;
         WorkbenchDialog dialog=new WorkbenchDialog(this,"内存与功耗","功耗每 2 秒 · 内存每 15 秒更新",480);
         powerRows=WorkbenchUi.column(dialog.getContext());dialog.body.addView(powerRows);
-        View strategyRow=splitRow(null,"N: 屏幕策略","打开以应用挂机策略",NfScreenStrategy.enabled(this),
-                ()->{dialog.dismiss();main.post(()->NfResolutionPanel.show(this));},
+        View strategyRow=splitRow(null,"N: 屏幕策略","打开以启用帧数限制",NfScreenStrategy.fpsLimitEnabled(this),
+                ()->{dialog.dismiss();main.post(()->NfResolutionPanel.show(this,this::reopenMemoryPanel));},
                 (checked,sw)->{
                     if(syncingStrategySwitch)return;
-                    String mode=NfScreenStrategy.mode(this);
-                    if(checked&&NfScreenStrategy.A.equals(mode)&&!Settings.canDrawOverlays(this)){
-                        pendingStrategyGrant=true;
-                        notice("A 黑幕假息屏需要悬浮窗权限，授权后自动开启");
-                        boolean opened=false;
-                        try{startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));opened=true;}catch(Throwable ignored){}
-                        if(!opened){
-                            pendingStrategyGrant=false;
-                            syncingStrategySwitch=true;
-                            try{sw.setChecked(false);}finally{syncingStrategySwitch=false;}
-                            notice("无法打开悬浮窗授权页面");
-                        }
-                        return;
-                    }
-                    NfScreenStrategy.setEnabled(this,checked);
-                    notice(checked?"已开启屏幕策略："+NfScreenStrategy.modeLabel(mode):"已关闭屏幕策略");
+                    NfScreenStrategy.setFpsLimitEnabled(this,checked);
+                    notice(checked?"已开启帧数限制":"已关闭帧数限制");
                 });
         dialog.body.addView(strategyRow);strategySwitch=lastSplitSwitch;
+        View powerRow=splitRow(null,"N: 省电模式","CPU / GPU / 总线限频档位",NfScreenStrategy.powerSaveOn(this),
+                ()->{dialog.dismiss();main.post(()->NfPowerSavePanel.show(this,this::reopenMemoryPanel));},
+                (checked,sw)->{
+                    NfScreenStrategy.setPowerSaveOn(this,checked);
+                    notice(checked?"已开启省电模式":"已关闭省电模式");
+                });
+        dialog.body.addView(powerRow);
         View overlayRow=splitRow(null,"N: 常驻功耗浮标","长按浮标清理内存",powerOverlayEnabled,
                 ()->{dialog.dismiss();main.post(this::showPowerOverlayMenu);},
                 (checked,sw)->setPowerOverlayEnabled(checked,false));
         dialog.body.addView(overlayRow);
-        View bootRow=splitRow(null,"N: 全局自启动",null,NfScreenStrategy.allAutoStart(this),
+        View bootRow=splitRow(null,"N: 自动保持",null,NfScreenStrategy.allAutoStart(this),
                 ()->{dialog.dismiss();main.post(this::showAutoStartMenu);},
                 (checked,sw)->{
                     NfScreenStrategy.setAllAutoStart(this,checked);
-                    notice(checked?"已开启全局自启动（三项全开）":"已关闭全局自启动（三项全关）");
+                    notice(checked?"已开启自动保持（五项全开）":"已关闭自动保持（五项全关）");
                 });
         dialog.body.addView(bootRow);
         dialog.divider();
@@ -4001,7 +4014,7 @@ public final class StageActivity extends Activity {
     }
     void reopenMemoryPanel(){
         if(ending||paused||stopped||isFinishing()||isDestroyed())return;
-        if(NfResolutionPanel.isShowing())return;
+        if(NfResolutionPanel.isShowing()||NfPowerSavePanel.isShowing())return;
         if(activeDialog!=null&&activeDialog.isShowing())return;
         if(memoryDialog!=null&&memoryDialog.isShowing())return;
         showMemory();
@@ -4027,15 +4040,19 @@ public final class StageActivity extends Activity {
         };
         WorkbenchDialog dialog=NfPowerMenu.createInApp(this,host);
         powerOverlayMenuDialog=dialog;
+        dialog.setOnDismissListener(d->reopenMemoryPanel());
         showWorkbenchDialog(dialog);
     }
     private void showAutoStartMenu(){
         if(ending||paused||stopped||isFinishing()||isDestroyed())return;
-        WorkbenchDialog dialog=new WorkbenchDialog(this,"全局自启动","开机后恢复以下项目，可分别开关",420);
-        dialog.switchRowLive(WorkbenchIcon.Kind.SHORTCUT,"悬浮球开机自启动","开机后恢复应用外功耗悬浮球",NfScreenStrategy.bootFloating(this),(checked,sw)->NfScreenStrategy.setBootFloating(this,checked));
-        dialog.switchRowLive(WorkbenchIcon.Kind.PHYSICAL_SCREEN,"强制横竖屏自启动","开机后恢复分辨率、方向锁定与挂机策略",NfScreenStrategy.bootOrientation(this),(checked,sw)->NfScreenStrategy.setBootOrientation(this,checked));
-        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE,"挂机模式开机自启动","开机后自动恢复已选挂机策略",NfScreenStrategy.bootHang(this),(checked,sw)->NfScreenStrategy.setBootHang(this,checked));
+        WorkbenchDialog dialog=new WorkbenchDialog(this,"自动保持","开机自启，并持续守护以下项目，可分别开关",420);
+        dialog.switchRowLive(WorkbenchIcon.Kind.SHORTCUT,"悬浮球自动保持",null,NfScreenStrategy.bootFloating(this),(checked,sw)->NfScreenStrategy.setBootFloating(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.PHYSICAL_SCREEN,"分辨率与屏幕方向保持",null,NfScreenStrategy.bootOrientation(this),(checked,sw)->NfScreenStrategy.setBootOrientation(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE,"挂机模式自动保持",null,NfScreenStrategy.bootHang(this),(checked,sw)->NfScreenStrategy.setBootHang(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.FPS,"帧数限制自动保持",null,NfScreenStrategy.bootFps(this),(checked,sw)->NfScreenStrategy.setBootFps(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE,"省电模式自动保持",null,NfScreenStrategy.bootPower(this),(checked,sw)->NfScreenStrategy.setBootPower(this,checked));
         dialog.action("完成",false,dialog::dismiss);
+        dialog.setOnDismissListener(d->reopenMemoryPanel());
         showWorkbenchDialog(dialog);
     }
     private void scheduleOverlayGrantSettle(){

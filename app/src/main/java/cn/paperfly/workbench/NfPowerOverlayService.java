@@ -40,6 +40,7 @@ public class NfPowerOverlayService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private WorkbenchDialog menu;
     private NfOutsidePowerPanel panel;
+    private boolean returnToRootOnDismiss;
     private int tickCount;
     private final PowerMonitorPolicy monitor = new PowerMonitorPolicy();
     private WindowManager wm;
@@ -66,6 +67,10 @@ public class NfPowerOverlayService extends Service {
         overlay.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         cleanBackgroundMemory();
     };
+
+    static boolean isActive() {
+        return active;
+    }
 
     static boolean wanted(Context c) {
         return Settings.canDrawOverlays(c)
@@ -277,12 +282,19 @@ public class NfPowerOverlayService extends Service {
             return;
         }
         if (!Settings.canDrawOverlays(this)) return;
+        showRootPanel();
+    }
+
+    /** 显示「内存与功耗」主面板（二级菜单返回时的落点）。 */
+    private void showRootPanel() {
+        if (hostForeground) return;
         NfOutsidePowerPanel.Host panelHost = new NfOutsidePowerPanel.Host() {
             @Override public Context context() { return NfPowerOverlayService.this; }
             @Override public void toast(String message) { NfPowerOverlayService.this.toast(message); }
             @Override public void openSettings() { showSettingsMenu(); }
             @Override public void openAutoStart() { showAutoStartMenu(); }
             @Override public void openStrategy() { showStrategyMenu(); }
+            @Override public void openPowerSave() { showPowerSaveMenu(); }
             @Override public void onOverlayStateChanged() { applyOverlayVisibility(); }
         };
         try {
@@ -290,7 +302,7 @@ public class NfPowerOverlayService extends Service {
             panel = created;
             created.refreshPower(monitor.latest());
             created.refreshMemory();
-            openMenu(created.dialog);
+            openMenu(created.dialog, false);
         } catch (Throwable t) {
             panel = null;
             toast("无法显示悬浮窗菜单");
@@ -299,10 +311,15 @@ public class NfPowerOverlayService extends Service {
 
     /** 统一换页：先把 menu 指向新窗口再 dismiss 旧窗口，旧窗口的 dismiss 回调不会把服务停掉。 */
     private void openMenu(WorkbenchDialog next) {
+        openMenu(next, false);
+    }
+
+    private void openMenu(WorkbenchDialog next, boolean backToRoot) {
         if (next == null) return;
         WorkbenchDialog old = menu;
         menu = next;
         menuVisible = true;
+        returnToRootOnDismiss = backToRoot;
         if (old != null && old != next && old.isShowing()) {
             try { old.dismiss(); } catch (Throwable ignored) {}
         }
@@ -311,6 +328,12 @@ public class NfPowerOverlayService extends Service {
             menu = null;
             panel = null;
             menuVisible = false;
+            boolean back = returnToRootOnDismiss;
+            returnToRootOnDismiss = false;
+            if (back && !hostForeground && wanted(NfPowerOverlayService.this)) {
+                showRootPanel();
+                return;
+            }
             if (!wanted(NfPowerOverlayService.this)) {
                 stopSelf();
                 return;
@@ -324,6 +347,7 @@ public class NfPowerOverlayService extends Service {
                 menu = null;
                 panel = null;
                 menuVisible = false;
+                returnToRootOnDismiss = false;
             }
             try { next.dismiss(); } catch (Throwable ignored) {}
             toast("无法显示悬浮窗菜单");
@@ -407,29 +431,41 @@ public class NfPowerOverlayService extends Service {
             }
         };
         try {
-            openMenu(NfPowerMenu.createOutside(this, host));
+            openMenu(NfPowerMenu.createOutside(this, host), true);
         } catch (Throwable t) {
             toast("无法打开悬浮球设置页");
         }
     }
 
     private void showAutoStartMenu() {
-        WorkbenchDialog dialog = WorkbenchDialog.overlay(this, "全局自启动", "开机后恢复以下项目，可分别开关", 420);
-        dialog.switchRowLive(WorkbenchIcon.Kind.SHORTCUT, "悬浮球开机自启动", "开机后恢复应用外功耗悬浮球",
+        WorkbenchDialog dialog = WorkbenchDialog.overlay(this, "自动保持", "开机自启，并持续守护以下项目，可分别开关", 420);
+        dialog.switchRowLive(WorkbenchIcon.Kind.SHORTCUT, "悬浮球自动保持", null,
                 NfScreenStrategy.bootFloating(this), (checked, sw) -> NfScreenStrategy.setBootFloating(this, checked));
-        dialog.switchRowLive(WorkbenchIcon.Kind.PHYSICAL_SCREEN, "强制横竖屏自启动", "开机后恢复分辨率、方向锁定与挂机策略",
+        dialog.switchRowLive(WorkbenchIcon.Kind.PHYSICAL_SCREEN, "分辨率与屏幕方向保持", null,
                 NfScreenStrategy.bootOrientation(this), (checked, sw) -> NfScreenStrategy.setBootOrientation(this, checked));
-        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE, "挂机模式开机自启动", "开机后自动恢复已选挂机策略",
+        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE, "挂机模式自动保持", null,
                 NfScreenStrategy.bootHang(this), (checked, sw) -> NfScreenStrategy.setBootHang(this, checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.FPS, "帧数限制自动保持", null,
+                NfScreenStrategy.bootFps(this), (checked, sw) -> NfScreenStrategy.setBootFps(this, checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE, "省电模式自动保持", null,
+                NfScreenStrategy.bootPower(this), (checked, sw) -> NfScreenStrategy.setBootPower(this, checked));
         dialog.action("完成", false, dialog::dismiss);
-        openMenu(dialog);
+        openMenu(dialog, true);
     }
 
     private void showStrategyMenu() {
         try {
-            NfResolutionPanel.showOverlay(this, this::openMenu);
+            NfResolutionPanel.showOverlay(this, d -> openMenu(d, true), null);
         } catch (Throwable t) {
             toast("无法打开屏幕策略");
+        }
+    }
+
+    private void showPowerSaveMenu() {
+        try {
+            NfPowerSavePanel.showOverlay(this, d -> openMenu(d, true), null);
+        } catch (Throwable t) {
+            toast("无法打开省电模式");
         }
     }
 

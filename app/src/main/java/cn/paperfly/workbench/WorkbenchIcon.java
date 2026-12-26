@@ -12,7 +12,7 @@ final class WorkbenchIcon extends Drawable {
     enum Kind { BACK, MORE, CLOSE, FULLSCREEN, DOCK_APPS, APPS, COLLECTION, APPEARANCE, SPLIT, SPLIT_HORIZONTAL, MEMORY,
         REMOVE, EXIT, PLUS, CHECK, NEXT, SAVE, RENAME, SHORTCUT, TRASH, IMAGE, MENU, SWITCH_MODE, MULTITASK, LAYOUT_GRID,
         FOLDER, SEARCH, SORT, CHEVRON_DOWN, LIVE, DOCK, KEYBOARD, RESIZE, SCREEN_ON, SIDEBAR, PHYSICAL_SCREEN,
-        RAIL_TOP, RAIL_BOTTOM, RAIL_LEFT, RAIL_RIGHT, RAIL_HIDE, PEN }
+        RAIL_TOP, RAIL_BOTTOM, RAIL_LEFT, RAIL_RIGHT, RAIL_HIDE, PEN, FPS }
     private static final float[] EXPAND_ARROWS = {
         13.5f,10.5f,17,7,  13.5f,7,17,7,  17,7,17,10.5f,
         10.5f,13.5f,7,17,  7,13.5f,7,17,  7,17,10.5f,17
@@ -114,6 +114,12 @@ final class WorkbenchIcon extends Drawable {
             case SPLIT: canvas.drawRoundRect(3.5f,5,20.5f,19,2.5f,2.5f,paint);canvas.drawLine(11.5f,5,11.5f,19,paint);break;
             case SPLIT_HORIZONTAL: canvas.drawRoundRect(3.5f,5,20.5f,19,2.5f,2.5f,paint);canvas.drawLine(3.5f,12,20.5f,12,paint);break;
             case MEMORY: canvas.drawRoundRect(6,6,18,18,2.2f,2.2f,paint);canvas.drawRoundRect(9.5f,9.5f,14.5f,14.5f,1,1,paint);for(int x=8;x<=16;x+=4){canvas.drawLine(x,3,x,6,paint);canvas.drawLine(x,18,x,21,paint);canvas.drawLine(3,x,6,x,paint);canvas.drawLine(18,x,21,x,paint);}break;
+            case FPS:
+                canvas.drawArc(4f,5f,20f,21f,180f,180f,false,paint);
+                line(canvas,12,13.5f,16,9.5f);
+                canvas.drawLine(8.5f,15f,9.2f,15f,paint);
+                canvas.drawLine(14.8f,15f,15.5f,15f,paint);
+                break;
             case REMOVE: canvas.drawRoundRect(4,5,20,19,2.5f,2.5f,paint);canvas.drawLine(8,12,16,12,paint);break;
             case EXIT: line(canvas,10,4.5f,4.5f,4.5f,4.5f,19.5f,10,19.5f);canvas.drawLine(10,12,20.5f,12,paint);line(canvas,16.5f,8,20.5f,12,16.5f,16);break;
             case PLUS: canvas.drawLine(5.5f,12,18.5f,12,paint);canvas.drawLine(12,5.5f,12,18.5f,paint);break;

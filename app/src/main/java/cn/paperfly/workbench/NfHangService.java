@@ -30,8 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 系统级挂机策略前台服务：A 黑幕假息屏 / B 面板伪息屏 / C 系统真息屏。
- * 开启时统一把息屏超时拉长、充电时保持唤醒并把亮度压到 0；退出时还原原值。
+ * 系统级挂机策略前台服务：A 黑幕假息屏 / B 面板伪息屏 / C 只保持 CPU（按系统时间息屏）。
  */
 public class NfHangService extends Service {
     static final String ACTION_ON = "cn.paperfly.workbench.nf.action.HANG_ON";
@@ -40,6 +39,7 @@ public class NfHangService extends Service {
     private static final String CHANNEL = "nf_hang";
     private static final int NOTIF_ID = 20261204;
     private static final long HANG_CHECK_MS = 10000L;
+    private static volatile boolean running;
 
     private final Object lock = new Object();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -51,6 +51,10 @@ public class NfHangService extends Service {
     private volatile String activeMode = "";
     private long standbyLastTap;
     private long lastEnforce;
+
+    static boolean isRunning() {
+        return running;
+    }
 
     static void start(Context c) {
         Intent i = new Intent(c, NfHangService.class).setAction(ACTION_ON);
@@ -70,6 +74,7 @@ public class NfHangService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        running = true;
         worker = Executors.newSingleThreadExecutor();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -92,6 +97,8 @@ public class NfHangService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        // 每次 startForegroundService 都必须有对应的 startForeground；重复下发 ON/OFF 也先满足前台要求，避免 5 秒超时崩溃。
+        try { startForeground(NOTIF_ID, notification("准备中")); } catch (Throwable ignored) {}
         final String action = intent != null && intent.getAction() != null ? intent.getAction() : ACTION_REAPPLY;
         worker.execute(() -> handleAction(action));
         return START_STICKY;
@@ -111,7 +118,7 @@ public class NfHangService extends Service {
                 main.post(this::stopSelf);
                 return;
             }
-            if (!NfScreenStrategy.enabled(this)) {
+            if (!NfScreenStrategy.enabled(this) || NfScreenStrategy.D.equals(NfScreenStrategy.mode(this))) {
                 if (!activeMode.isEmpty()) exitInternal(false);
                 else NfScreenStrategy.restoreHangSettings(this);
                 main.post(this::stopSelf);
@@ -123,24 +130,27 @@ public class NfHangService extends Service {
 
     private void applyModeInternal(String mode) {
         if (!activeMode.isEmpty()) exitInternal(true);
-        NfScreenStrategy.applyHangSettings(this);
         if (NfScreenStrategy.A.equals(mode)) {
+            NfScreenStrategy.applyHangSettings(this);
             if (!Settings.canDrawOverlays(this)) {
                 fail("A 黑幕假息屏需要悬浮窗权限");
                 return;
             }
             activeMode = NfScreenStrategy.A;
+            NfScreenStrategy.prepareBlackNav(this);
             runOnMainSync(this::showStandbyMain);
             if (!standbyShowing) {
                 activeMode = "";
                 fail("无法显示黑幕，请检查悬浮窗权限");
                 return;
             }
+            launchBlackHost();
             acquireWake();
             updateNotification(mode);
             scheduleHangWatch();
             toast("A 黑幕假息屏已开启，双击黑幕退出");
         } else if (NfScreenStrategy.B.equals(mode)) {
+            NfScreenStrategy.applyHangSettings(this);
             if (!NfRoot.available()) {
                 fail("B 面板伪息屏需要 Root 权限");
                 return;
@@ -158,17 +168,13 @@ public class NfHangService extends Service {
             scheduleHangWatch();
             toast("B 面板伪息屏已开启，按电源键恢复");
         } else {
+            // C 只保持 CPU：不改系统超时/亮度/stay_on，不强制灭屏；按系统时间或电源键正常息屏/亮屏。
+            NfScreenStrategy.restoreScreenSettings(this);
             activeMode = NfScreenStrategy.C;
             acquireWake();
             updateNotification(mode);
-            String out = NfRoot.exec("input keyevent 223");
-            if (isErr(out)) {
-                activeMode = "";
-                fail("C 系统真息屏启动失败：" + brief(out));
-                return;
-            }
             scheduleHangWatch();
-            toast("C 系统真息屏已开启，按电源键唤醒");
+            toast("C 系统真息屏已开启：按系统时间息屏，按电源键不关策略");
         }
     }
 
@@ -181,12 +187,13 @@ public class NfHangService extends Service {
         String mode = activeMode;
         activeMode = "";
         main.removeCallbacks(hangWatch);
-        runOnMainSync(this::removeStandbyMain);
+        runOnMainSync(() -> {
+            removeStandbyMain();
+            NfBlackHostActivity.finishIfRunning();
+        });
+        if (NfScreenStrategy.A.equals(mode)) NfScreenStrategy.restoreBlackNav(this);
         if (NfScreenStrategy.B.equals(mode)) {
             NfRoot.exec(powerCmd(2) + "; input keyevent 224");
-        } else if (NfScreenStrategy.C.equals(mode)) {
-            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            if (pm != null && !pm.isInteractive()) NfRoot.exec("input keyevent 224");
         }
         if (!keepEnabled) {
             NfScreenStrategy.restoreHangSettings(this);
@@ -206,7 +213,10 @@ public class NfHangService extends Service {
     private void fail(String message) {
         activeMode = "";
         main.removeCallbacks(hangWatch);
-        runOnMainSync(this::removeStandbyMain);
+        runOnMainSync(() -> {
+            removeStandbyMain();
+            NfBlackHostActivity.finishIfRunning();
+        });
         NfScreenStrategy.restoreHangSettings(this);
         releaseWake();
         toast(message);
@@ -265,7 +275,7 @@ public class NfHangService extends Service {
         final String text;
         if (NfScreenStrategy.A.equals(mode)) text = "A 黑幕假息屏 · 双击黑幕退出";
         else if (NfScreenStrategy.B.equals(mode)) text = "B 面板伪息屏 · 按电源键恢复";
-        else text = "C 系统真息屏 · 按电源键唤醒";
+        else text = "C 系统真息屏 · 按系统时间息屏，按电源键不关策略";
         main.post(() -> {
             try {
                 NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -306,7 +316,15 @@ public class NfHangService extends Service {
                 PixelFormat.OPAQUE);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
         lp.screenBrightness = 0.0f;
-        try { lp.layoutInDisplayCutoutMode = 1; } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= 30) {
+            try { lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS; }
+            catch (Throwable ignored) {}
+            try { lp.setFitInsetsTypes(0); } catch (Throwable ignored) {}
+            try { lp.setFitInsetsSides(0); } catch (Throwable ignored) {}
+            try { lp.setFitInsetsIgnoringVisibility(true); } catch (Throwable ignored) {}
+        } else {
+            try { lp.layoutInDisplayCutoutMode = 1; } catch (Throwable ignored) {}
+        }
         try {
             wm.addView(v, lp);
             standby = v;
@@ -325,6 +343,16 @@ public class NfHangService extends Service {
         standbyShowing = false;
     }
 
+    /** 拉起只负责隐藏系统栏的透明宿主 Activity，让 A 档黑幕真正覆盖导航栏/状态栏。 */
+    private void launchBlackHost() {
+        try {
+            Intent i = new Intent(this, NfBlackHostActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(i);
+        } catch (Throwable ignored) {}
+    }
+
     // ---------- A/B/C 挂机息屏定时检查 ----------
 
     private final Runnable hangWatch = new Runnable() {
@@ -338,7 +366,12 @@ public class NfHangService extends Service {
     private void checkHang() {
         String mode = activeMode;
         if (mode.isEmpty()) return;
-        // 所有档位都定时重新钉住挂机系统设置，防止超时/亮度被系统或其它应用改回。
+        if (NfScreenStrategy.C.equals(mode)) {
+            // C 只保持 CPU：系统按原超时/电源键正常息屏、亮屏不退出、不重写任何系统屏幕设置。
+            acquireWake();
+            return;
+        }
+        // A/B 定时重新钉住挂机系统设置，防止超时/亮度被系统或其它应用改回。
         NfScreenStrategy.applyHangSettings(this);
         if (NfScreenStrategy.A.equals(mode)) {
             runOnMainSync(() -> {
@@ -361,16 +394,6 @@ public class NfHangService extends Service {
                 if (now - lastEnforce < 1200L) return;
                 lastEnforce = now;
                 NfRoot.exec(powerCmd(0));
-            }
-        } else if (NfScreenStrategy.C.equals(mode)) {
-            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-            if (pm != null && pm.isInteractive()) {
-                // 系统真息屏期间被唤醒视为用户退出，与亮屏广播逻辑保持一致。
-                synchronized (lock) {
-                    if (!NfScreenStrategy.C.equals(activeMode)) return;
-                    exitInternal(false);
-                    main.post(this::stopSelf);
-                }
             }
         }
     }
@@ -398,7 +421,8 @@ public class NfHangService extends Service {
                     });
                 }
             } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
-                if (NfScreenStrategy.B.equals(activeMode) || NfScreenStrategy.C.equals(activeMode)) {
+                // C 档按电源键亮屏不关闭策略；仅 B 档保持旧的亮屏退出行为。
+                if (NfScreenStrategy.B.equals(activeMode)) {
                     worker.execute(NfHangService.this::exitByUser);
                 }
             }
@@ -421,16 +445,17 @@ public class NfHangService extends Service {
     }
 
     @Override public void onDestroy() {
+        running = false;
         try { unregisterReceiver(screenR); } catch (Throwable ignored) {}
         main.removeCallbacks(hangWatch);
         removeStandbyMain();
+        NfBlackHostActivity.finishIfRunning();
         releaseWake();
         final String mode = activeMode;
         activeMode = "";
         if (!mode.isEmpty()) {
             new Thread(() -> {
                 if (NfScreenStrategy.B.equals(mode)) NfRoot.exec(powerCmd(2) + "; input keyevent 224");
-                else if (NfScreenStrategy.C.equals(mode)) NfRoot.exec("input keyevent 224");
                 NfScreenStrategy.restoreHangSettings(NfHangService.this);
             }, "nf-hang-destroy").start();
         }

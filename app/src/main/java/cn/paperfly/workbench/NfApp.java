@@ -31,9 +31,24 @@ public class NfApp extends Application {
         super.onCreate();
         recoverIfExpired(this);
         final Context app = getApplicationContext();
+        try {
+            getContentResolver().registerContentObserver(
+                    android.provider.Settings.System.getUriFor("peak_refresh_rate"), false,
+                    new android.database.ContentObserver(MAIN) {
+                        @Override public void onChange(boolean selfChange) {
+                            // 系统峰值刷新率变化会影响「留空=系统默认」与全局限帧是否生效，立即重算
+                            try {
+                                if (NfScreenStrategy.fpsLimitEnabled(app)) NfFpsLimit.applyAsync(app);
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+        } catch (Throwable ignored) {}
         Thread init = new Thread(() -> {
             try { cleanupStaleRootHelpers(app); } catch (Throwable ignored) {}
             try { NfRoot.available(); } catch (Throwable ignored) {}
+            try { NfScreenStrategy.repairHangState(app); } catch (Throwable ignored) {}
+            try { NfFpsLimit.reconcile(app); } catch (Throwable ignored) {}
+            try { NfKeepService.sync(app); } catch (Throwable ignored) {}
         }, "nf-root-init");
         init.setDaemon(true);
         init.start();
@@ -88,6 +103,7 @@ public class NfApp extends Application {
             NfResolution.apply(safeSize, safeDpi);
         }, "nf-resize").start();
         schedule(app, CONFIRM_MS);
+        NfKeepService.sync(app);
     }
 
     /** 确认保留：写入持久配置（开机重下发），并开启 10 分钟音量减自救。 */
@@ -102,6 +118,7 @@ public class NfApp extends Application {
         cancel();
         if (!size.isEmpty() || !dpi.isEmpty()) startVolWatch(app);
         else stopVolWatch(app);
+        NfKeepService.sync(app);
     }
 
     /** 立即恢复到应用前的状态（超时自动调用）。 */
@@ -117,6 +134,7 @@ public class NfApp extends Application {
             else NfResolution.apply("", "");
             MAIN.post(() -> Toast.makeText(app, "分辨率已撤销", Toast.LENGTH_SHORT).show());
         }, "nf-resize-undo").start();
+        NfKeepService.sync(app);
     }
 
     static void clearOverride(Context context) {
@@ -130,6 +148,7 @@ public class NfApp extends Application {
             NfResolution.apply("", "");
             MAIN.post(() -> Toast.makeText(app, "已回到物理分辨率", Toast.LENGTH_SHORT).show());
         }, "nf-resize-reset").start();
+        NfKeepService.sync(app);
     }
 
     private static void schedule(Context app, long delay) {

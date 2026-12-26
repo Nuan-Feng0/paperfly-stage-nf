@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,6 +20,7 @@ import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ClickableSpan;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -48,8 +50,10 @@ final class NfResolutionPanel {
     private static int appliedSeq = -1;
     private static int targetW, targetH, targetDpi;
     private static java.lang.ref.WeakReference<WorkbenchDialog> panelDialog;
+    private static java.lang.ref.WeakReference<NfResolutionPanel> panelRef;
     private static java.lang.ref.WeakReference<Activity> panelHost;
     private static java.lang.ref.WeakReference<Activity> pendingHost;
+    private Runnable exitCallback;
 
     private final Context context;
     private final Activity activity;
@@ -59,6 +63,20 @@ final class NfResolutionPanel {
     private final CheckBox cbAuto, cbLand;
     private TextView tvRecommend;
     private final TextView curState, tvMin;
+    private TextView policyState, policyDesc;
+    private PolicyChoices policyChoices;
+    private final EditText fpsGlobalInput;
+    private final EditText fpsForegroundInput;
+    private final TextView fpsError;
+    private final TextView fpsStatus;
+    private final Switch fpsSmartSwitch;
+    private GradientDrawable fpsGlobalWrapBg;
+    private GradientDrawable fpsForegroundWrapBg;
+    private int savedFpsGlobal;
+    private int savedFpsForeground;
+    private boolean savedFpsSmart;
+    private boolean syncingFps; // 程序回填 FPS 文本时抑制监听
+    private Runnable fpsCommitTask;
     private final View[] cells = new View[NfResolution.N];
     private final TextView[] names = new TextView[NfResolution.N];
     private final TextView[] sizes = new TextView[NfResolution.N];
@@ -78,15 +96,23 @@ final class NfResolutionPanel {
     }
 
     static void show(Activity activity) {
+        show(activity, null);
+    }
+
+    static void show(Activity activity, Runnable onExit) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         WorkbenchDialog existing = panelDialog == null ? null : panelDialog.get();
+        NfResolutionPanel oldPanel = panelRef == null ? null : panelRef.get();
         Activity host = panelHost == null ? null : panelHost.get();
         if (existing != null && existing.isShowing()) {
             if (host == activity) return;
+            if (oldPanel != null) oldPanel.exitCallback = null;
             try { existing.dismiss(); } catch (Throwable ignored) {}
         }
         NfResolutionPanel panel = new NfResolutionPanel(activity, false);
+        panel.exitCallback = onExit;
         panelDialog = new java.lang.ref.WeakReference<>(panel.dialog);
+        panelRef = new java.lang.ref.WeakReference<>(panel);
         panelHost = new java.lang.ref.WeakReference<>(activity);
         panel.dialog.show();
         panel.loadState();
@@ -95,14 +121,22 @@ final class NfResolutionPanel {
 
     /** 应用外复用同一套「屏幕策略」完整面板（系统悬浮窗形式），由服务决定挂到菜单队列。 */
     static void showOverlay(Context context, java.util.function.Consumer<WorkbenchDialog> presenter) {
+        showOverlay(context, presenter, null);
+    }
+
+    static void showOverlay(Context context, java.util.function.Consumer<WorkbenchDialog> presenter, Runnable onExit) {
         if (context == null) return;
         Context ui = context instanceof Activity ? context.getApplicationContext() : context;
         WorkbenchDialog existing = panelDialog == null ? null : panelDialog.get();
+        NfResolutionPanel oldPanel = panelRef == null ? null : panelRef.get();
         if (existing != null && existing.isShowing()) {
+            if (oldPanel != null) oldPanel.exitCallback = null;
             try { existing.dismiss(); } catch (Throwable ignored) {}
         }
         NfResolutionPanel panel = new NfResolutionPanel(ui, true);
+        panel.exitCallback = onExit;
         panelDialog = new java.lang.ref.WeakReference<>(panel.dialog);
+        panelRef = new java.lang.ref.WeakReference<>(panel);
         panelHost = null;
         if (presenter != null) {
             presenter.accept(panel.dialog);
@@ -116,236 +150,279 @@ final class NfResolutionPanel {
         panel.probeLowest(false);
     }
 
-    private NfResolutionPanel(Context context, boolean overlay) {
+private NfResolutionPanel(Context context, boolean overlay) {
         this.context = context;
         this.activity = context instanceof Activity ? (Activity) context : null;
         this.overlay = overlay || this.activity == null;
         dialog = this.overlay
                 ? WorkbenchDialog.overlay(context, "屏幕策略", "系统级 · 修改后立即生效", WIDTH)
                 : new WorkbenchDialog(this.activity, "屏幕策略", "系统级 · 修改后立即生效", WIDTH);
-        Context c = context;
         LinearLayout body = dialog.body;
+        final SharedPreferences prefs = context.getSharedPreferences(NfRoot.PREFS, 0);
 
-        // 顶部盒子：系统级挂机策略（三档单选开关 + 原理/优缺点小字）
+        // ===== 顶部盒子：系统级挂机策略（A/B/C/D 四档 + 档位说明 + 帧数限制） =====
         LinearLayout policyCard = WorkbenchUi.column(context);
         policyCard.setBackground(WorkbenchUi.groupCard(context, 14));
-        policyCard.setPadding(dp(12), dp(10), dp(12), dp(8));
+        policyCard.setPadding(dp(9), dp(8), dp(9), dp(8));
+
         LinearLayout policyHead = new LinearLayout(context);
         policyHead.setGravity(Gravity.CENTER_VERTICAL);
-        TextView policyTitle = WorkbenchUi.text(context, "系统级挂机策略", 14, WorkbenchUi.INK);
+        policyHead.setPadding(dp(3), 0, dp(3), 0);
+        TextView policyTitle = WorkbenchUi.text(context, "系统级挂机策略", 13, WorkbenchUi.INK);
         policyTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         policyHead.addView(policyTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        String initialMode = NfScreenStrategy.mode(context);
-        final TextView policyState = WorkbenchUi.text(context,
-                (NfScreenStrategy.enabled(context) ? "运行中 · " : "已选 · ") + initialMode, 11, WorkbenchUi.MUTED);
+        policyState = WorkbenchUi.text(context, "", 10, WorkbenchUi.MUTED);
+        policyState.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         policyHead.addView(policyState, new LinearLayout.LayoutParams(-2, -2));
         policyCard.addView(policyHead, new LinearLayout.LayoutParams(-1, -2));
 
-        final String[] policyLabels = {"A 黑幕假息屏", "B 面板伪息屏", "C 系统真息屏"};
-        final String[] policyNames = {"A 黑幕假息屏", "B 面板伪息屏", "C 系统真息屏"};
-        final String[] policyDescs = {
-                "原理：全屏黑幕 + 亮度 0，不触发系统灭屏。优：稳定不掉线。缺：仍在渲染耗电，双击黑幕退出。",
-                "原理：只关物理显示输出，系统保持唤醒。优：屏幕真黑且不掉线。缺：仍在渲染、需 Root，按电源键恢复。",
-                "原理：系统级休眠灭屏。优：最省电。缺：会触发系统灭屏，应用可能暂停或掉线。"
-        };
-        final int initialIndex = NfScreenStrategy.A.equals(initialMode) ? 0
-                : (NfScreenStrategy.C.equals(initialMode) ? 2 : 1);
-        final TextView policyDesc = WorkbenchUi.text(context,
-                policyNames[initialIndex] + "：" + policyDescs[initialIndex], 11, WorkbenchUi.MUTED);
+        String initialMode = NfScreenStrategy.mode(context);
+        policyDesc = WorkbenchUi.text(context, "", 10, WorkbenchUi.MUTED);
         policyDesc.setLineSpacing(dp(2), 1f);
-        policyDesc.setPadding(dp(2), 0, dp(2), dp(2));
-        final WorkbenchUi.Choices[] policyChoice = new WorkbenchUi.Choices[1];
-        WorkbenchUi.Choices choice = new WorkbenchUi.Choices(context, policyLabels, initialIndex,
-                idx -> {
-                    if (policyChoice[0] == null) return;
-                    applyPolicySelection(idx, policyNames, policyDescs, policyChoice[0], policyState, policyDesc);
-                });
-        choice.setContentDescription("挂机模式");
-        policyChoice[0] = choice;
-        LinearLayout.LayoutParams choiceLp = new LinearLayout.LayoutParams(-1, -2);
-        choiceLp.setMargins(dp(2), dp(8), dp(2), dp(6));
-        policyCard.addView(choice, choiceLp);
+        policyDesc.setPadding(dp(3), 0, dp(3), dp(1));
+        policyDesc.setMinHeight(dp(28));
+
+        policyChoices = new PolicyChoices(context, modeIndex(initialMode), this::applyPolicySelection);
+        policyChoices.setContentDescription("挂机模式");
+        LinearLayout.LayoutParams policyChoiceLp = new LinearLayout.LayoutParams(-1, -2);
+        policyChoiceLp.setMargins(dp(2), dp(8), dp(2), dp(6));
+        policyCard.addView(policyChoices, policyChoiceLp);
         policyCard.addView(policyDesc, new LinearLayout.LayoutParams(-1, -2));
+
+        View policyLine = new View(context);
+        policyLine.setBackgroundColor(0x14ffffff);
+        LinearLayout.LayoutParams policyLineLp = new LinearLayout.LayoutParams(-1, dp(1));
+        policyLineLp.setMargins(dp(3), dp(6), dp(3), dp(7));
+        policyCard.addView(policyLine, policyLineLp);
+
+        // 帧数限制：全局 + 前台（含虚拟屏）+ 智能限制；留空分别表示「不限」和「跟随全局」
+        savedFpsGlobal = NfScreenStrategy.fpsGlobal(context);
+        savedFpsForeground = NfScreenStrategy.fpsForeground(context);
+        savedFpsSmart = NfScreenStrategy.fpsSmartEnabled(context);
+        fpsGlobalWrapBg = WorkbenchUi.field(context, 10);
+        fpsForegroundWrapBg = WorkbenchUi.field(context, 10);
+        fpsGlobalInput = newFpsEdit("全局帧数限制", String.valueOf(NfScreenStrategy.systemDefaultFps(context)));
+        fpsForegroundInput = newFpsEdit("前台帧数限制", "跟随全局");
+        syncingFps = true;
+        fpsGlobalInput.setText(savedFpsGlobal > 0 ? String.valueOf(savedFpsGlobal) : "");
+        fpsForegroundInput.setText(savedFpsForeground > 0 ? String.valueOf(savedFpsForeground) : "");
+        syncingFps = false;
+        policyCard.addView(fpsFieldRow("全局限帧", fpsGlobalInput, fpsGlobalWrapBg, 1));
+        policyCard.addView(fpsFieldRow("前台限帧", fpsForegroundInput, fpsForegroundWrapBg, 5));
+
+        LinearLayout smartRow = new LinearLayout(context);
+        smartRow.setOrientation(LinearLayout.HORIZONTAL);
+        smartRow.setGravity(Gravity.CENTER_VERTICAL);
+        smartRow.setPadding(dp(3), dp(2), dp(3), 0);
+        TextView smartLabel = WorkbenchUi.text(context, "智能限帧", 12, WorkbenchUi.INK);
+        smartLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        smartRow.addView(smartLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        fpsSmartSwitch = new Switch(context);
+        fpsSmartSwitch.setShowText(false);
+        WorkbenchUi.styleSwitch(fpsSmartSwitch);
+        fpsSmartSwitch.setContentDescription("智能限帧：应用启动，前台切换不限制");
+        fpsSmartSwitch.setChecked(savedFpsSmart);
+        fpsSmartSwitch.setOnCheckedChangeListener((btn, checked) -> {
+            if (syncingFps) return;
+            if (checked == savedFpsSmart) return;
+            savedFpsSmart = checked;
+            NfScreenStrategy.setFpsSmartEnabled(context, checked);
+            toast(checked ? "智能限帧：已开启，应用启动、前台切换不限制" : "智能限帧：已关闭");
+            refreshFpsStatus();
+        });
+        smartRow.addView(fpsSmartSwitch, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout.LayoutParams smartRowLp = new LinearLayout.LayoutParams(-1, -2);
+        smartRowLp.topMargin = dp(6);
+        policyCard.addView(smartRow, smartRowLp);
+        TextView smartDesc = WorkbenchUi.text(context,
+                "应用启动，前台切换不限制", 9, WorkbenchUi.MUTED);
+        smartDesc.setLineSpacing(dp(1), 1f);
+        smartDesc.setPadding(dp(3), dp(2), dp(3), 0);
+        policyCard.addView(smartDesc, new LinearLayout.LayoutParams(-1, -2));
+
+        fpsStatus = WorkbenchUi.text(context, "状态读取中…", 9, WorkbenchUi.MUTED);
+        fpsStatus.setPadding(dp(3), dp(5), dp(3), 0);
+        policyCard.addView(fpsStatus, new LinearLayout.LayoutParams(-1, -2));
+
+        fpsError = WorkbenchUi.text(context, "请输入 1–1200 的整数 FPS", 9, WorkbenchUi.DANGER);
+        fpsError.setVisibility(View.GONE);
+        LinearLayout.LayoutParams fpsErrLp = new LinearLayout.LayoutParams(-1, -2);
+        fpsErrLp.setMargins(dp(3), dp(3), dp(3), 0);
+        policyCard.addView(fpsError, fpsErrLp);
+
         LinearLayout.LayoutParams policyLp = new LinearLayout.LayoutParams(-1, -2);
         policyLp.setMargins(0, 0, 0, dp(8));
         body.addView(policyCard, policyLp);
 
-        // 重要提示：其中「导致触控问题」标红
-        String pre = "降低分辨率以减少功耗，但错误的设置会";
-        String red = "导致触控问题";
-        String post = "，建议在开启USB调试下进行，修改后建议重启工作台";
-        String tail = "（30s内不应用恢复默认，10分钟内连按音量减恢复默认）。";
-        SpannableStringBuilder hintText = new SpannableStringBuilder(pre + red + post + tail);
-        hintText.setSpan(new ForegroundColorSpan(0xffff453a), pre.length(), pre.length() + red.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        int tailStart = pre.length() + red.length() + post.length();
-        hintText.setSpan(new ForegroundColorSpan(0xffff453a), tailStart, tailStart + tail.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        TextView hint = new TextView(context);
-        hint.setText(hintText);
-        hint.setTextSize(12);
-        hint.setTextColor(WorkbenchUi.MUTED);
-        hint.setIncludeFontPadding(false);
-        hint.setLineSpacing(dp(3), 1f);
-        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
-        hintLp.setMargins(dp(6), dp(2), dp(6), dp(10));
-        body.addView(hint, hintLp);
+        fpsCommitTask = this::commitAllFps;
+        bindFpsInput(fpsGlobalInput, true);
+        bindFpsInput(fpsForegroundInput, false);
+        dialog.setOnDismissListener(d -> {
+            // 关闭面板时把防抖中的最后一次输入立即落盘
+            if (fpsCommitTask != null) MAIN.removeCallbacks(fpsCommitTask);
+            boolean g = commitFps(true, false);
+            boolean f = commitFps(false, false);
+            if (g || f) {
+                if (NfScreenStrategy.fpsLimitEnabled(context)) NfFpsLimit.applyAsync(context);
+                try { StageActivity.refreshHostRefreshRate(); } catch (Throwable ignored) {}
+            }
+            Runnable exit = exitCallback;
+            exitCallback = null;
+            if (exit != null) MAIN.post(exit);
+        });
+        updatePolicyUi();
 
-        // 当前状态卡：物理值 / 当前覆盖值 + 本机下限 + 试探下限
-        LinearLayout status = WorkbenchUi.column(context);
-        status.setBackground(WorkbenchUi.groupCard(context, 14));
-        status.setPadding(dp(12), dp(10), dp(12), dp(10));
-        curState = WorkbenchUi.text(context, "读取中…", 12, WorkbenchUi.INK);
-        curState.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        status.addView(curState, new LinearLayout.LayoutParams(-1, -2));
+        // ===== 合并盒子：分辨率与屏幕方向 =====
+        LinearLayout resCard = WorkbenchUi.column(context);
+        resCard.setBackground(WorkbenchUi.groupCard(context, 14));
+        resCard.setPadding(dp(9), dp(8), dp(9), dp(8));
+
+        LinearLayout resHead = new LinearLayout(context);
+        resHead.setGravity(Gravity.CENTER_VERTICAL);
+        resHead.setPadding(dp(3), 0, dp(3), 0);
+        TextView resTitle = WorkbenchUi.text(context, "分辨率与屏幕方向", 13, WorkbenchUi.INK);
+        resTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        resHead.addView(resTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        curState = WorkbenchUi.text(context, "读取中…", 10, WorkbenchUi.MUTED);
+        curState.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        resHead.addView(curState, new LinearLayout.LayoutParams(-2, -2));
+        resCard.addView(resHead, new LinearLayout.LayoutParams(-1, -2));
+
         LinearLayout minRow = new LinearLayout(context);
         minRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams minRowLp = new LinearLayout.LayoutParams(-1, -2);
-        minRowLp.topMargin = dp(6);
-        tvMin = WorkbenchUi.text(context, "min: —", 11, WorkbenchUi.MUTED);
+        minRow.setPadding(dp(3), dp(4), dp(3), 0);
+        tvMin = WorkbenchUi.text(context, "min: —", 10, WorkbenchUi.MUTED);
         minRow.addView(tvMin, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView btnProbe = WorkbenchUi.text(context, "试探下限", 11, WorkbenchUi.INK);
+        TextView btnProbe = WorkbenchUi.text(context, "试探下限", 10, WorkbenchUi.INK);
         btnProbe.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        btnProbe.setPadding(dp(10), dp(5), dp(10), dp(5));
-        btnProbe.setBackground(WorkbenchUi.touchBorder(context, WorkbenchUi.TILE, WorkbenchUi.LINE, 10));
+        btnProbe.setPadding(dp(8), dp(3), dp(8), dp(3));
+        btnProbe.setBackground(WorkbenchUi.touchBorder(context, WorkbenchUi.TILE, WorkbenchUi.LINE, 8));
         btnProbe.setContentDescription("试探下限");
         btnProbe.setOnClickListener(v -> probeLowest(true));
         minRow.addView(btnProbe);
-        status.addView(minRow, minRowLp);
-        body.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        resCard.addView(minRow, new LinearLayout.LayoutParams(-1, -2));
 
-        // 推荐（16:9）+ 横屏比例
+        View hintLine = new View(context);
+        hintLine.setBackgroundColor(0x12ffffff);
+        LinearLayout.LayoutParams hintLineLp = new LinearLayout.LayoutParams(-1, dp(1));
+        hintLineLp.setMargins(dp(4), dp(5), dp(4), 0);
+        resCard.addView(hintLine, hintLineLp);
+
+        String hPre = "降低分辨率可减少功耗；错误设置会";
+        String hRed = "导致触控问题";
+        String hMid = "，建议开启 USB 调试，";
+        String hRed2 = "30s 未应用自动恢复";
+        String hTail = "。";
+        SpannableStringBuilder hintText = new SpannableStringBuilder(hPre + hRed + hMid + hRed2 + hTail);
+        hintText.setSpan(new ForegroundColorSpan(0xffff453a), hPre.length(), hPre.length() + hRed.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int r2 = hPre.length() + hRed.length() + hMid.length();
+        hintText.setSpan(new ForegroundColorSpan(0xffff453a), r2, r2 + hRed2.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView hint = new TextView(context);
+        hint.setText(hintText);
+        hint.setTextSize(10);
+        hint.setTextColor(WorkbenchUi.MUTED);
+        hint.setIncludeFontPadding(false);
+        hint.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
+        hintLp.setMargins(dp(4), dp(4), dp(4), dp(3));
+        resCard.addView(hint, hintLp);
+
+        // 推荐（16:9）+ 自动比例 / 横屏比例
         LinearLayout caption = new LinearLayout(context);
         caption.setGravity(Gravity.CENTER_VERTICAL);
-        caption.setPadding(dp(6), dp(12), dp(6), dp(6));
-        tvRecommend = WorkbenchUi.text(context, "推荐（16:9）", 11, WorkbenchUi.MUTED);
+        caption.setPadding(dp(4), dp(4), dp(4), dp(4));
+        tvRecommend = WorkbenchUi.text(context, "推荐（16:9）", 10, WorkbenchUi.MUTED);
         caption.addView(tvRecommend, new LinearLayout.LayoutParams(0, -2, 1));
-        final SharedPreferences prefs = context.getSharedPreferences(NfRoot.PREFS, 0);
         cbAuto = check("自动比例");
         cbAuto.setChecked(prefs.getBoolean("res_auto_ratio", true));
         caption.addView(cbAuto);
         cbLand = check("横屏比例");
         cbLand.setChecked(prefs.getBoolean("res_land_ratio", false));
         LinearLayout.LayoutParams landLp = new LinearLayout.LayoutParams(-2, -2);
-        landLp.leftMargin = dp(10);
+        landLp.leftMargin = dp(8);
         caption.addView(cbLand, landLp);
-        updateRecommend();
-        body.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        resCard.addView(caption, new LinearLayout.LayoutParams(-1, -2));
 
         // 4×2 推荐档位
         for (int r = 0; r < 2; r++) {
             LinearLayout row = new LinearLayout(context);
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
-            if (r > 0) rowLp.topMargin = dp(6);
+            if (r > 0) rowLp.topMargin = dp(4);
             for (int col = 0; col < 4; col++) {
                 final int idx = r * 4 + col;
                 LinearLayout tile = new LinearLayout(context);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setGravity(Gravity.CENTER);
-                tile.setPadding(dp(2), dp(8), dp(2), dp(7));
+                tile.setPadding(dp(2), dp(5), dp(2), dp(4));
                 tile.setContentDescription(NfResolution.PN[idx] + " " + NfResolution.PS[idx] + "x" + NfResolution.PL[idx]);
-                names[idx] = WorkbenchUi.text(context, NfResolution.PN[idx], 12, WorkbenchUi.INK);
+                names[idx] = WorkbenchUi.text(context, NfResolution.PN[idx], 10, WorkbenchUi.INK);
                 names[idx].setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
                 names[idx].setGravity(Gravity.CENTER);
                 tile.addView(names[idx]);
-                sizes[idx] = WorkbenchUi.text(context, "", 10, WorkbenchUi.MUTED);
+                sizes[idx] = WorkbenchUi.text(context, "", 8, WorkbenchUi.MUTED);
                 sizes[idx].setGravity(Gravity.CENTER);
-                sizes[idx].setPadding(0, dp(3), 0, 0);
+                sizes[idx].setPadding(0, dp(2), 0, 0);
                 tile.addView(sizes[idx]);
-                dpis[idx] = WorkbenchUi.text(context, "", 10, WorkbenchUi.MUTED);
+                dpis[idx] = WorkbenchUi.text(context, "", 8, WorkbenchUi.MUTED);
                 dpis[idx].setGravity(Gravity.CENTER);
-                dpis[idx].setPadding(0, dp(2), 0, 0);
+                dpis[idx].setPadding(0, dp(1), 0, 0);
                 tile.addView(dpis[idx]);
                 tile.setOnClickListener(v -> pick(idx));
                 cells[idx] = tile;
                 LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(0, -2, 1);
-                if (col > 0) tileLp.leftMargin = dp(6);
+                if (col > 0) tileLp.leftMargin = dp(4);
                 row.addView(tile, tileLp);
             }
-            body.addView(row, rowLp);
+            resCard.addView(row, rowLp);
         }
 
         // 自定义 宽 / 高 / DPI
-        LinearLayout inputCard = WorkbenchUi.column(context);
-        inputCard.setBackground(WorkbenchUi.groupCard(context, 14));
-        inputCard.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(-1, -2);
-        inputLp.topMargin = dp(10);
-
-        LinearLayout whRow = new LinearLayout(context);
-        whRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView wLabel = WorkbenchUi.text(context, "宽", 12, WorkbenchUi.MUTED);
-        whRow.addView(wLabel, new LinearLayout.LayoutParams(dp(26), -2));
+        LinearLayout customGrid = new LinearLayout(context);
+        customGrid.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
+        gridLp.topMargin = dp(5);
         edW = numInput("宽", 5);
-        whRow.addView(edW, new LinearLayout.LayoutParams(0, dp(40), 1));
-        TextView hLabel = WorkbenchUi.text(context, "高", 12, WorkbenchUi.MUTED);
-        LinearLayout.LayoutParams hLabelLp = new LinearLayout.LayoutParams(dp(26), -2);
-        hLabelLp.leftMargin = dp(8);
-        whRow.addView(hLabel, hLabelLp);
         edH = numInput("高", 5);
-        whRow.addView(edH, new LinearLayout.LayoutParams(0, dp(40), 1));
-        inputCard.addView(whRow, new LinearLayout.LayoutParams(-1, -2));
+        edDpi = numInput("留空", 4);
+        addResField(customGrid, "宽", edW, 0);
+        addResField(customGrid, "高", edH, dp(4));
+        addResField(customGrid, "DPI", edDpi, dp(4));
+        resCard.addView(customGrid, gridLp);
 
-        LinearLayout dpiRow = new LinearLayout(context);
-        dpiRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams dpiRowLp = new LinearLayout.LayoutParams(-1, -2);
-        dpiRowLp.topMargin = dp(8);
-        dpiRow.addView(WorkbenchUi.text(context, "DPI", 12, WorkbenchUi.MUTED),
-                new LinearLayout.LayoutParams(dp(34), -2));
-        edDpi = numInput("留空=默认", 4);
-        dpiRow.addView(edDpi, new LinearLayout.LayoutParams(0, dp(40), 1));
-        inputCard.addView(dpiRow, dpiRowLp);
-
-        // 恢复默认 / 应用：放进宽高 DPI 设置盒子内
+        // 恢复默认 / 应用
         LinearLayout actionRow = new LinearLayout(context);
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams actionRowLp = new LinearLayout.LayoutParams(-1, -2);
-        actionRowLp.topMargin = dp(10);
-        Button btnReset = WorkbenchUi.button(context, "恢复默认", false);
-        btnReset.setTextSize(13);
-        btnReset.setMinHeight(dp(44));
-        btnReset.setMinimumHeight(dp(44));
-        btnReset.setPadding(dp(10), dp(6), dp(10), dp(6));
-        Button btnApply = WorkbenchUi.button(context, "应用", true);
-        btnApply.setTextSize(13);
-        btnApply.setMinHeight(dp(44));
-        btnApply.setMinimumHeight(dp(44));
-        btnApply.setPadding(dp(10), dp(6), dp(10), dp(6));
-        actionRow.addView(btnReset, new LinearLayout.LayoutParams(0, dp(44), 1));
-        LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(0, dp(44), 1);
-        applyLp.leftMargin = dp(8);
+        actionRowLp.topMargin = dp(6);
+        Button btnReset = smallButton("恢复默认", false);
+        Button btnApply = smallButton("应用", true);
+        actionRow.addView(btnReset, new LinearLayout.LayoutParams(0, dp(34), 1));
+        LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(0, dp(34), 1);
+        applyLp.leftMargin = dp(6);
         actionRow.addView(btnApply, applyLp);
         btnReset.setOnClickListener(v -> resetDefault());
         btnApply.setOnClickListener(v -> confirmAndApply());
-        inputCard.addView(actionRow, actionRowLp);
+        resCard.addView(actionRow, actionRowLp);
 
-        body.addView(inputCard, inputLp);
+        View split = new View(context);
+        split.setBackgroundColor(0x14ffffff);
+        LinearLayout.LayoutParams splitLp = new LinearLayout.LayoutParams(-1, dp(1));
+        splitLp.setMargins(dp(4), dp(6), dp(4), dp(5));
+        resCard.addView(split, splitLp);
 
-        // 屏幕方向三档：系统默认 / 强制横屏 / 强制竖屏
-        dialog.divider();
+        // 屏幕方向：标题 + 右侧无障碍权限入口 + 三档
         LinearLayout orientHeader = new LinearLayout(context);
         orientHeader.setGravity(Gravity.CENTER_VERTICAL);
-        orientHeader.setPadding(dp(6), 0, dp(6), dp(6));
-        orientHeader.addView(WorkbenchUi.text(context, "屏幕方向", 12, WorkbenchUi.MUTED),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        body.addView(orientHeader, new LinearLayout.LayoutParams(-1, -2));
-        android.graphics.drawable.Drawable[] orientIcons = new android.graphics.drawable.Drawable[]{
-                context.getDrawable(R.drawable.nf_ic_orient_system),
-                context.getDrawable(R.drawable.nf_ic_orient_landscape),
-                context.getDrawable(R.drawable.nf_ic_orient_portrait)};
-        int initialOrient = NfScreenStrategy.orientMode(context);
-        if (initialOrient < 0 || initialOrient > 2) initialOrient = 0;
-        final WorkbenchUi.Choices orient =
-                new WorkbenchUi.Choices(context, new String[]{"系统默认", "强制横屏", "强制竖屏"}, initialOrient,
-                        this::applyOrientation, orientIcons);
-        orient.setContentDescription("屏幕方向");
-        body.addView(orient, new LinearLayout.LayoutParams(-1, -2));
-
-        String hintA = "强制横竖屏需要";
-        String link = "无障碍权限";
-        String hintB = "，点击手动获取";
-        SpannableStringBuilder osText = new SpannableStringBuilder(hintA + link + hintB);
+        orientHeader.setPadding(dp(3), 0, dp(3), dp(4));
+        TextView orientTitle = WorkbenchUi.text(context, "屏幕方向", 11, WorkbenchUi.INK);
+        orientTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        orientHeader.addView(orientTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        String oPre = "强制横竖屏需 ";
+        String oLink = "无障碍权限";
+        SpannableStringBuilder osText = new SpannableStringBuilder(oPre + oLink);
         osText.setSpan(new ClickableSpan() {
             @Override public void onClick(View widget) { openAccessibilitySettings(); }
             @Override public void updateDrawState(TextPaint ds) {
@@ -353,16 +430,48 @@ final class NfResolutionPanel {
                 ds.setColor(WorkbenchUi.ACCENT);
                 ds.setUnderlineText(true);
             }
-        }, hintA.length(), hintA.length() + link.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }, oPre.length(), oPre.length() + oLink.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         TextView orientHint = new TextView(context);
         orientHint.setText(osText);
-        orientHint.setTextSize(11);
+        orientHint.setTextSize(9);
         orientHint.setTextColor(WorkbenchUi.MUTED);
         orientHint.setIncludeFontPadding(false);
         orientHint.setMovementMethod(LinkMovementMethod.getInstance());
         orientHint.setHighlightColor(0x00000000);
-        orientHint.setPadding(dp(6), dp(8), dp(6), dp(2));
-        body.addView(orientHint, new LinearLayout.LayoutParams(-1, -2));
+        orientHint.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        orientHeader.addView(orientHint, new LinearLayout.LayoutParams(-2, -2));
+        resCard.addView(orientHeader, new LinearLayout.LayoutParams(-1, -2));
+
+        int initialOrient = NfScreenStrategy.orientMode(context);
+        if (initialOrient < 0 || initialOrient > 2) initialOrient = 0;
+        final WorkbenchUi.Choices orient =
+                new WorkbenchUi.Choices(context, new String[]{"系统默认", "强制横屏", "强制竖屏"}, initialOrient,
+                        this::applyOrientation);
+        orient.setContentDescription("屏幕方向");
+        try {
+            orient.setPadding(dp(3), dp(3), dp(3), dp(3));
+            for (int i = 0; i < orient.getChildCount(); i++) {
+                View child = orient.getChildAt(i);
+                if (child instanceof Button) {
+                    Button ob = (Button) child;
+                    ob.setTextSize(10);
+                    ob.setMinHeight(dp(34));
+                    ob.setMinimumHeight(dp(34));
+                    ob.setPadding(dp(4), dp(4), dp(4), dp(4));
+                    ViewGroup.LayoutParams lp = ob.getLayoutParams();
+                    if (lp != null) {
+                        lp.height = dp(34);
+                        ob.setLayoutParams(lp);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        resCard.addView(orient, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout.LayoutParams resLp = new LinearLayout.LayoutParams(-1, -2);
+        resLp.setMargins(0, 0, 0, dp(4));
+        body.addView(resCard, resLp);
+
         if (!NfScreenStrategy.hasOrientMode(context)) {
             new Thread(() -> {
                 String rot = NfRoot.exec("settings get system user_rotation").trim();
@@ -436,15 +545,379 @@ final class NfResolutionPanel {
             }
         });
 
-        // 点右上角 X 直接关闭菜单；不再自动返回父级面板。
         render();
         renderMin();
     }
 
+    private void addResField(LinearLayout parent, String label, EditText input, int leftMargin) {
+        LinearLayout col = WorkbenchUi.column(context);
+        TextView tv = WorkbenchUi.text(context, label, 9, WorkbenchUi.MUTED);
+        tv.setPadding(dp(3), 0, dp(3), dp(2));
+        col.addView(tv, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(input, new LinearLayout.LayoutParams(-1, dp(31)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.leftMargin = leftMargin;
+        parent.addView(col, lp);
+    }
+
+    private Button smallButton(String label, boolean primary) {
+        Button b = new Button(context);
+        b.setText(label);
+        b.setTextSize(11);
+        b.setAllCaps(false);
+        b.setIncludeFontPadding(false);
+        b.setGravity(Gravity.CENTER);
+        b.setTextColor(primary ? WorkbenchUi.ON_ACCENT : WorkbenchUi.INK);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setPadding(dp(6), 0, dp(6), 0);
+        b.setMinHeight(dp(34));
+        b.setMinimumHeight(dp(34));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setStateListAnimator(null);
+        b.setBackground(primary
+                ? WorkbenchUi.touchBorder(context, WorkbenchUi.ACCENT, WorkbenchUi.ACCENT, 10)
+                : WorkbenchUi.touchBorder(context, WorkbenchUi.TILE, WorkbenchUi.LINE, 10));
+        return b;
+    }
+
+    private static int modeIndex(String mode) {
+        if (NfScreenStrategy.A.equals(mode)) return 0;
+        if (NfScreenStrategy.B.equals(mode)) return 1;
+        if (NfScreenStrategy.C.equals(mode)) return 2;
+        if (NfScreenStrategy.D.equals(mode)) return 3;
+        return 1;
+    }
+
+    private void updatePolicyUi() {
+        String mode = NfScreenStrategy.mode(context);
+        boolean running = NfScreenStrategy.enabled(context) && !NfScreenStrategy.D.equals(mode);
+        if (policyState != null) {
+            if (running) {
+                policyState.setText("运行中 · " + mode);
+                policyState.setTextColor(WorkbenchUi.SUCCESS);
+            } else if (NfScreenStrategy.D.equals(mode)) {
+                policyState.setText("已选 · D 系统默认（策略停止）");
+                policyState.setTextColor(WorkbenchUi.MUTED);
+            } else {
+                policyState.setText("已选 · " + mode);
+                policyState.setTextColor(WorkbenchUi.MUTED);
+            }
+        }
+        if (policyDesc != null) policyDesc.setText(policyDescFor(mode));
+        if (policyChoices != null) policyChoices.setSelected(modeIndex(mode));
+    }
+
+    private CharSequence policyDescFor(String mode) {
+        String name, desc;
+        if (NfScreenStrategy.A.equals(mode)) {
+            name = "A 黑幕假息屏";
+            desc = "全屏黑幕 + 亮度 0；已修复全覆盖，不留边。";
+        } else if (NfScreenStrategy.C.equals(mode)) {
+            name = "C 系统真息屏";
+            desc = "只保持 CPU；按系统时间息屏，按电源键不关策略。";
+        } else if (NfScreenStrategy.D.equals(mode)) {
+            name = "D 系统默认";
+            desc = "停止挂机策略，纯系统默认。";
+        } else {
+            name = "B 面板伪息屏";
+            desc = "只关物理显示输出，系统保持唤醒。";
+        }
+        SpannableStringBuilder sb = new SpannableStringBuilder(name + "　" + desc);
+        sb.setSpan(new StyleSpan(Typeface.BOLD), 0, name.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new ForegroundColorSpan(WorkbenchUi.INK), 0, name.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new ForegroundColorSpan(WorkbenchUi.MUTED), name.length() + 1, sb.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
+    }
+
+    private void applyPolicySelection(int index) {
+        String code = index == 0 ? NfScreenStrategy.A : (index == 1 ? NfScreenStrategy.B
+                : (index == 2 ? NfScreenStrategy.C : NfScreenStrategy.D));
+        int prevIndex = modeIndex(NfScreenStrategy.mode(context));
+        if (index == 0 && !Settings.canDrawOverlays(context)) {
+            if (policyChoices != null) policyChoices.setSelected(prevIndex);
+            toast("A 黑幕假息屏需要悬浮窗权限");
+            openOverlayPermission();
+            return;
+        }
+        NfScreenStrategy.selectMode(context, code);
+        updatePolicyUi();
+        if (NfScreenStrategy.D.equals(code)) toast("已切换到 D 系统默认（策略停止）");
+        else toast("已开启屏幕策略：" + code);
+        // 服务失败（无 Root/悬浮窗权限被收回）后会异步回写 hang_on=false，稍后同步一次界面状态。
+        MAIN.postDelayed(() -> { if (alive()) updatePolicyUi(); }, 800L);
+    }
+
+    private void openOverlayPermission() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + context.getPackageName()));
+            if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (Throwable t) {
+            toast("无法打开悬浮窗授权页面");
+        }
+    }
+
+    private boolean validFpsText(String raw) {
+        if (raw == null) return false;
+        if (!raw.matches("\\d{1,4}")) return false;
+        try {
+            int v = Integer.parseInt(raw);
+            return v >= 1 && v <= 1200;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private EditText newFpsEdit(String desc, String hint) {
+        EditText e = new EditText(context);
+        e.setSingleLine(true);
+        e.setBackground(null);
+        e.setHintTextColor(0xff7f8794);
+        e.setTextSize(13);
+        e.setTextColor(WorkbenchUi.INK);
+        e.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        e.setGravity(Gravity.CENTER_VERTICAL);
+        e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        e.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        e.setPadding(dp(7), 0, dp(4), 0);
+        e.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(4)});
+        e.setHint(hint);
+        e.setContentDescription(desc);
+        return e;
+    }
+
+    private LinearLayout fpsFieldRow(String title, EditText input, GradientDrawable bg, int topMarginDp) {
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(3), 0, dp(3), 0);
+        TextView label = WorkbenchUi.text(context, title, 12, WorkbenchUi.INK);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        row.addView(label, new LinearLayout.LayoutParams(-2, -2));
+
+        LinearLayout wrap = new LinearLayout(context);
+        wrap.setOrientation(LinearLayout.HORIZONTAL);
+        wrap.setGravity(Gravity.CENTER_VERTICAL);
+        wrap.setBackground(bg);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(0, dp(34), 1);
+        wrapLp.leftMargin = dp(10);
+        wrap.addView(input, new LinearLayout.LayoutParams(0, -1, 1));
+        TextView suffix = WorkbenchUi.text(context, "FPS", 9, WorkbenchUi.MUTED);
+        suffix.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        suffix.setLetterSpacing(0.07f);
+        LinearLayout.LayoutParams suffixLp = new LinearLayout.LayoutParams(-2, -2);
+        suffixLp.rightMargin = dp(8);
+        wrap.addView(suffix, suffixLp);
+        row.addView(wrap, wrapLp);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+        if (topMarginDp > 0) rowLp.topMargin = dp(topMarginDp);
+        row.setLayoutParams(rowLp);
+        return row;
+    }
+
+    private void bindFpsInput(EditText input, boolean global) {
+        input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(Editable s) {
+                if (syncingFps) return;
+                String raw = s == null ? "" : s.toString().trim();
+                syncFpsError();
+                if (fpsCommitTask != null) MAIN.removeCallbacks(fpsCommitTask);
+                int saved = global ? savedFpsGlobal : savedFpsForeground;
+                int val = fpsValueFromRaw(raw);
+                if (val >= 0 && val != saved) {
+                    MAIN.postDelayed(fpsCommitTask, 1200L);
+                }
+            }
+        });
+        input.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) {
+                if (fpsCommitTask != null) MAIN.removeCallbacks(fpsCommitTask);
+                commitFps(global, true);
+            }
+        });
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                if (fpsCommitTask != null) MAIN.removeCallbacks(fpsCommitTask);
+                commitFps(global, true);
+                input.clearFocus();
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private int fpsValueFromRaw(String raw) {
+        if (raw == null || raw.isEmpty()) return 0;
+        if (!validFpsText(raw)) return -1;
+        try { return Integer.parseInt(raw); } catch (Throwable t) { return -1; }
+    }
+
+    private boolean isFpsInvalid(boolean global) {
+        EditText in = global ? fpsGlobalInput : fpsForegroundInput;
+        if (in == null) return false;
+        String raw = in.getText().toString().trim();
+        return !raw.isEmpty() && !validFpsText(raw);
+    }
+
+    private void syncFpsError() {
+        boolean gi = isFpsInvalid(true);
+        boolean fi = isFpsInvalid(false);
+        if (fpsError != null) {
+            if (gi || fi) {
+                fpsError.setText(gi ? "全局帧数请输入 1–1200 的整数" : "前台帧数请输入 1–1200 的整数");
+                fpsError.setVisibility(View.VISIBLE);
+            } else {
+                fpsError.setVisibility(View.GONE);
+            }
+        }
+        if (fpsGlobalWrapBg != null) fpsGlobalWrapBg.setStroke(Math.max(1, dp(1)), gi ? 0xff8a80 : WorkbenchUi.LINE);
+        if (fpsForegroundWrapBg != null) fpsForegroundWrapBg.setStroke(Math.max(1, dp(1)), fi ? 0xff8a80 : WorkbenchUi.LINE);
+    }
+
+    /** 提交单个输入框；返回是否发生了保存。 */
+    private boolean commitFps(boolean global, boolean showError) {
+        EditText input = global ? fpsGlobalInput : fpsForegroundInput;
+        if (input == null) return false;
+        String raw = input.getText().toString().trim();
+        int val;
+        if (raw.isEmpty()) {
+            val = 0;
+        } else if (!validFpsText(raw)) {
+            syncFpsError();
+            if (showError) toast(global ? "全局帧数请输入 1–1200 的整数" : "前台帧数请输入 1–1200 的整数");
+            return false;
+        } else {
+            try { val = Integer.parseInt(raw); } catch (Throwable t) { return false; }
+        }
+        int saved = global ? savedFpsGlobal : savedFpsForeground;
+        if (val == saved) {
+            syncFpsError();
+            return false;
+        }
+        if (global) {
+            NfScreenStrategy.setFpsGlobal(context, val);
+            savedFpsGlobal = val;
+        } else {
+            NfScreenStrategy.setFpsForeground(context, val);
+            savedFpsForeground = val;
+        }
+        syncFpsError();
+        return true;
+    }
+
+    private void afterFpsChanged(boolean committed) {
+        if (!committed) return;
+        int g = savedFpsGlobal;
+        int f = savedFpsForeground;
+        String gText = g > 0 ? ("全局 " + g + " FPS") : "全局不限";
+        String fText = f > 0 ? ("前台 " + f + " FPS") : "前台跟随全局";
+        boolean on = NfScreenStrategy.fpsLimitEnabled(context);
+        if (on) {
+            NfFpsLimit.applyAsync(context);
+            toast("已保存：" + gText + " · " + fText);
+        } else {
+            toast("已保存：" + gText + " · " + fText + "，开启帧数限制后生效");
+        }
+        try { StageActivity.refreshHostRefreshRate(); } catch (Throwable ignored) {}
+        if (fpsStatus != null) fpsStatus.setText("状态读取中…");
+        refreshFpsStatus();
+    }
+
+    private void commitFps(boolean global) {
+        afterFpsChanged(commitFps(global, true));
+    }
+
+    private void commitAllFps() {
+        boolean g = commitFps(true, false);
+        boolean f = commitFps(false, false);
+        afterFpsChanged(g || f);
+    }
+
+    /** 异步刷新帧数限制状态小字（读 root 状态文件，不阻塞 UI）。 */
+    private void refreshFpsStatus() {
+        if (fpsStatus == null) return;
+        final Context app = context.getApplicationContext();
+        Thread t = new Thread(() -> {
+            String s;
+            try { s = NfFpsLimit.describe(app); } catch (Throwable e) { s = "状态读取失败"; }
+            final String text = s;
+            MAIN.post(() -> {
+                if (fpsStatus == null) return;
+                try {
+                    if (dialog != null && dialog.isShowing()) fpsStatus.setText(text);
+                } catch (Throwable ignored) {}
+            });
+        }, "nf-fps-desc");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private final class PolicyChoices extends LinearLayout {
+        private final Button[] btns = new Button[4];
+        private final java.util.function.IntConsumer onPick;
+        private int selected;
+
+        PolicyChoices(Context c, int initial, java.util.function.IntConsumer onPick) {
+            super(c);
+            this.onPick = onPick;
+            setOrientation(HORIZONTAL);
+            setBackground(WorkbenchUi.field(c, 12));
+            setPadding(dp(3), dp(3), dp(3), dp(3));
+            String[][] labels = {
+                    {"A", "黑幕假息屏"}, {"B", "面板伪息屏"}, {"C", "系统真息屏"}, {"D", "系统默认"}
+            };
+            for (int i = 0; i < 4; i++) {
+                final int idx = i;
+                Button b = new Button(c);
+                b.setAllCaps(false);
+                b.setText(labels[i][0] + "\n" + labels[i][1]);
+                b.setTextSize(10.5f);
+                b.setLineSpacing(0, 0.95f);
+                b.setIncludeFontPadding(false);
+                b.setGravity(Gravity.CENTER);
+                b.setPadding(dp(2), dp(2), dp(2), dp(2));
+                b.setMinWidth(0);
+                b.setMinimumWidth(0);
+                b.setMinHeight(0);
+                b.setMinimumHeight(0);
+                b.setStateListAnimator(null);
+                b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                b.setOnClickListener(v -> pick(idx));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(43), 1);
+                if (i > 0) lp.leftMargin = dp(3);
+                addView(b, lp);
+                btns[i] = b;
+            }
+            setSelected(initial);
+        }
+
+        void pick(int idx) {
+            if (idx < 0 || idx > 3) return;
+            setSelected(idx);
+            if (onPick != null) onPick.accept(idx);
+        }
+
+        void setSelected(int idx) {
+            if (idx < 0 || idx > 3) idx = 1;
+            selected = idx;
+            for (int i = 0; i < 4; i++) {
+                btns[i].setTextColor(i == idx ? WorkbenchUi.ON_ACCENT : WorkbenchUi.MUTED);
+                btns[i].setBackground(i == idx
+                        ? WorkbenchUi.touchBorder(context, WorkbenchUi.ACCENT, WorkbenchUi.ACCENT, 9)
+                        : null);
+            }
+        }
+    }
     private CheckBox check(String label) {
         CheckBox box = new CheckBox(context);
         box.setText(label);
-        box.setTextSize(12);
+        box.setTextSize(10);
         box.setTextColor(WorkbenchUi.INK);
         box.setButtonTintList(ColorStateList.valueOf(WorkbenchUi.ACCENT));
         box.setMinWidth(0);
@@ -458,13 +931,13 @@ final class NfResolutionPanel {
         e.setSingleLine(true);
         e.setHint(hint);
         e.setHintTextColor(WorkbenchUi.MUTED);
-        e.setTextSize(14);
+        e.setTextSize(11);
         e.setTextColor(WorkbenchUi.INK);
-        e.setGravity(Gravity.CENTER_VERTICAL);
+        e.setGravity(Gravity.CENTER);
         e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         e.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        e.setPadding(dp(9), 0, dp(9), 0);
-        e.setBackground(WorkbenchUi.field(context, 10));
+        e.setPadding(dp(4), 0, dp(4), 0);
+        e.setBackground(WorkbenchUi.field(context, 9));
         e.setFilters(new android.text.InputFilter[]{
                 new android.text.InputFilter.LengthFilter(maxLen)});
         return e;
@@ -480,16 +953,18 @@ final class NfResolutionPanel {
     }
 
     private void loadState() {
+        refreshFpsStatus();
         curState.setText("读取中…");
         new Thread(() -> {
             final NfResolution.State st = NfResolution.read();
             MAIN.post(() -> {
                 if (!alive()) return;
                 if (!st.ok) {
-                    curState.setText("无法读取（需要先激活 Root 或 ADB）");
+                    curState.setText("读取失败");
+                    curState.setContentDescription("无法读取（需要先激活 Root 或 ADB）");
                     return;
                 }
-                curState.setText(NfResolution.describe(st));
+                curState.setText(shortState(st));
                 curState.setContentDescription(NfResolution.describe(st));
                 physW = st.physW;
                 physH = st.physH;
@@ -543,11 +1018,19 @@ final class NfResolutionPanel {
         render();
     }
 
+    private String shortState(NfResolution.State st) {
+        if (st == null || !st.ok) return "读取失败";
+        if (st.sizeForced || st.dpiForced) {
+            return "当前 " + st.w + " × " + st.h + " @ " + st.dpi + " dpi";
+        }
+        return "当前 设备默认";
+    }
+
     private void renderMin() {
         if (minSide > 0 && minDpi > 0) {
-            tvMin.setText("min:" + minSide + "×" + minSide + " @" + minDpi + "dpi");
+            tvMin.setText("min: " + minSide + "×" + minSide + " @" + minDpi + "dpi");
         } else if (minSide > 0) {
-            tvMin.setText("min:" + minSide + "×" + minSide);
+            tvMin.setText("min: " + minSide + "×" + minSide);
         } else if ("nobackend".equals(minSideSrc)) {
             tvMin.setText("min: 未探测（需 Root 或 ADB）");
         } else {
@@ -561,29 +1044,8 @@ final class NfResolutionPanel {
     }
 
     private void updateRecommend() {
-        if (tvRecommend == null || cbAuto == null) return;
-        boolean swap = cbLand != null && cbLand.isChecked();
-        if (cbAuto.isChecked()) {
-            String val;
-            if (physShort > 0 && physLong > 0) {
-                int g = gcd(physShort, physLong);
-                int a = physShort / g, b = physLong / g;
-                if (Math.max(a, b) <= 32) {
-                    val = swap ? (b + ":" + a) : (a + ":" + b);
-                } else {
-                    String rs = String.format("%.2f", ratio);
-                    val = swap ? (rs + ":1") : ("1:" + rs);
-                }
-            } else if (ratio > 0) {
-                String r = String.format("%.2f", ratio);
-                val = swap ? (r + ":1") : ("1:" + r);
-            } else {
-                val = "—";
-            }
-            tvRecommend.setText("默认比例:" + val);
-        } else {
-            tvRecommend.setText(swap ? "视频比例:16:9" : "视频比例:9:16");
-        }
+        if (tvRecommend == null) return;
+        tvRecommend.setText("推荐（16:9）");
     }
 
     private void applyOrientation(int value) {
@@ -592,17 +1054,6 @@ final class NfResolutionPanel {
             NfScreenStrategy.applyOrientation(context, value);
             toast(msg);
         }, "nf-orient-set").start();
-    }
-
-    private void applyPolicySelection(int index, String[] names, String[] descs,
-                                      WorkbenchUi.Choices choices, TextView state, TextView desc) {
-        String code = index == 0 ? NfScreenStrategy.A : (index == 1 ? NfScreenStrategy.B : NfScreenStrategy.C);
-        NfScreenStrategy.setMode(context, code);
-        boolean on = NfScreenStrategy.enabled(context);
-        state.setText((on ? "运行中 · " : "已选 · ") + code);
-        desc.setText(names[index] + "：" + descs[index]);
-        if (on) NfHangService.start(context);
-        toast("已选择 " + names[index]);
     }
 
     private void openAccessibilitySettings() {
@@ -711,8 +1162,8 @@ final class NfResolutionPanel {
             dpis[i].setText(dpiFor(w, h) + " dpi");
             dpis[i].setTextColor(selected ? WorkbenchUi.ACCENT : WorkbenchUi.MUTED);
             cells[i].setBackground(selected
-                    ? WorkbenchUi.touchBorder(context, 0x2af2f4f7, WorkbenchUi.ACCENT, 12)
-                    : WorkbenchUi.touchBorder(context, WorkbenchUi.GROUP, 0x18ffffff, 12));
+                    ? WorkbenchUi.touchBorder(context, 0x2af2f4f7, WorkbenchUi.ACCENT, 9)
+                    : WorkbenchUi.touchBorder(context, WorkbenchUi.GROUP, 0x18ffffff, 9));
         }
 
         }
