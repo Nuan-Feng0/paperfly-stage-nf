@@ -82,8 +82,9 @@ final class NfOverrides {
     }
 
     // ---------- 空间（分身用户）名称 ----------
+    // 空间命名统一由系统用户名决定（主分身空间<uid> / 分身空间<uid>），工作台不再提供改名/自定义后缀功能。
 
-    /** 记住系统给该用户起的名字，作为空间名的默认值（改过空间名后清空重设时回到它）。 */
+    /** 记住系统给该用户起的名字，供没有实时用户名时兜底显示。 */
     static void rememberSpaceName(int userId, String systemName) {
         if (userId <= 0 || systemName == null) return;
         String value = systemName.trim();
@@ -95,31 +96,21 @@ final class NfOverrides {
         return userId <= 0 ? "user0" : "分身";
     }
 
-    static String customSpaceLabel(Context context, int userId) {
-        if (context == null || userId <= 0) return null;
-        String value = prefs(context).getString("space:" + userId, null);
-        return value == null || value.trim().isEmpty() ? null : value.trim();
-    }
-
-    /** 列表后缀和二级菜单统一用的空间名：有自定义用自定义，否则用系统默认名。 */
+    /** 列表后缀和二级菜单统一用的空间名：优先系统用户名（主分身空间N / 分身空间N），无则显示「分身」。 */
     static String spaceLabel(Context context, int userId, String fallbackSystemName) {
         if (userId == 0) return "user0";
-        if (fallbackSystemName != null && !fallbackSystemName.trim().isEmpty()) {
-            rememberSpaceName(userId, fallbackSystemName);
+        if (fallbackSystemName != null) {
+            String s = fallbackSystemName.trim();
+            if (!s.isEmpty() && !"null".equalsIgnoreCase(s) && !"user".equalsIgnoreCase(s)) {
+                rememberSpaceName(userId, s);
+                return s;
+            }
         }
-        String custom = customSpaceLabel(context, userId);
-        if (custom != null) return custom;
+        synchronized (SPACE_SYSTEM_NAMES) {
+            String cached = SPACE_SYSTEM_NAMES.get(userId);
+            if (cached != null && !cached.isEmpty()) return cached;
+        }
         return defaultSpaceLabel(userId);
-    }
-
-    static void setSpaceLabel(Context context, int userId, String label) {
-        if (userId <= 0) return;
-        String value = label == null ? "" : label.trim();
-        SharedPreferences.Editor edit = prefs(context).edit();
-        if (value.isEmpty() || value.equals(defaultSpaceLabel(userId))) edit.remove("space:" + userId);
-        else edit.putString("space:" + userId, value);
-        edit.apply();
-        bump();
     }
 
     /** 清空主分身空间里的应用时，只清这个空间下各应用的自定义名称/图标，保留空间后缀本身。 */

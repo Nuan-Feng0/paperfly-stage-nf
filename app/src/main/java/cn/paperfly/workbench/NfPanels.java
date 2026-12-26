@@ -320,7 +320,7 @@ final class NfPanels {
         else show.run();
     }
 
-    /** 二级菜单头部：图标（带笔角标）+ 应用名（带笔）+ 分身后缀/用户号/包名。 */
+    /** 二级菜单头部：图标（带笔角标）+ 应用名（带笔）+ 用户号/包名。 */
     private static final class AppHeader {
         final View view;
         final Activity activity;
@@ -330,7 +330,7 @@ final class NfPanels {
         final TextView name;
         final ImageView iconView;
         LinearLayout nameEditRow;
-        EditText noteInput, suffixInput;
+        EditText noteInput;
 
         AppHeader(Activity activity, WorkbenchDialog dialog, AppRef ref) {
             this.activity = activity;
@@ -577,7 +577,7 @@ final class NfPanels {
             activity.getWindow().getDecorView().post(() -> showIconEditor(activity, ref));
         }
 
-        /** 点完整名字或右上角的笔：名字原位切换成两个输入框 + 最右侧保存，不进入二级弹窗。 */
+        /** 点完整名字或右上角的笔：名字原位切换成一个输入框 + 最右侧保存，不进入二级弹窗。 */
         private void openNameEditor() {
             if (activity.isFinishing() || activity.isDestroyed()) return;
             if (nameEditRow != null) {
@@ -588,16 +588,7 @@ final class NfPanels {
             row.setGravity(Gravity.CENTER_VERTICAL);
 
             noteInput = inlineNameInput("应用显示名", ref.display(activity));
-            row.addView(noteInput, new LinearLayout.LayoutParams(0, dp(activity, 34), 1.15f));
-
-            if (ref.userId > 0) {
-                suffixInput = inlineNameInput("分身后缀", spaceDisplay(activity, ref.userId));
-                LinearLayout.LayoutParams suffixLp = new LinearLayout.LayoutParams(0, dp(activity, 34), 0.85f);
-                suffixLp.setMarginStart(dp(activity, 4));
-                row.addView(suffixInput, suffixLp);
-            } else {
-                suffixInput = null;
-            }
+            row.addView(noteInput, new LinearLayout.LayoutParams(0, dp(activity, 34), 1f));
 
             Button save = new Button(activity);
             save.setText("保存");
@@ -648,12 +639,6 @@ final class NfPanels {
             String noteRaw = noteInput.getText().toString().trim();
             String note = (noteRaw.isEmpty() || noteRaw.equals(ref.rawLabel)) ? "" : noteRaw;
             NfOverrides.setLabel(activity, ref.pkg, ref.userId, note);
-            if (ref.userId > 0 && suffixInput != null) {
-                String suffixRaw = suffixInput.getText().toString().trim();
-                boolean reset = suffixRaw.isEmpty()
-                        || suffixRaw.equals(NfOverrides.defaultSpaceLabel(ref.userId));
-                NfOverrides.setSpaceLabel(activity, ref.userId, reset ? "" : suffixRaw);
-            }
             exitNameEditor();
             AppCatalog.get(activity).overrideChanged(ref.pkg, ref.userId);
             refresh();
@@ -664,7 +649,6 @@ final class NfPanels {
             LinearLayout row = nameEditRow;
             nameEditRow = null;
             noteInput = null;
-            suffixInput = null;
             if (row != null && row.getParent() == words) {
                 int index = words.indexOfChild(row);
                 words.removeView(row);
@@ -823,7 +807,7 @@ final class NfPanels {
         view.setClipToOutline(true);
     }
 
-    /** 空间显示名：主空间统一显示 user0（不可改名）；分身默认显示「分身」，可自定义后缀。 */
+    /** 空间显示名：主空间统一显示 user0；分身空间显示系统用户名（主分身空间N / 分身空间N），取不到时显示「分身」；工作台不再提供空间改名。 */
     private static String spaceDisplay(Context context, int userId) {
         return spaceDisplay(context, userId, null);
     }

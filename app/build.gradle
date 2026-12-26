@@ -6,8 +6,8 @@ android {
     defaultConfig {
         applicationId 'cn.paperfly.workbench.nf'
         minSdk 29
-        versionCode 1072
-        versionName '1.4.17-nf72'
+        versionCode 1073
+        versionName '1.4.17-nf73'
         buildConfigField 'String', 'UPDATE_ORIGIN', '""'
     }
     buildFeatures { aidl true; buildConfig true }
