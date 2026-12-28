@@ -18,6 +18,12 @@ final class CanvasSize {
                 &&this.portraitCompatibility==portraitCompatibility;
     }
     static CanvasSize nativeDisplay(int width,int height,int density){return new CanvasSize(width,height,density);}
+    /** NF 虚拟屏自定义规格：允许 1P/54P/90P 等小尺寸与低 DPI；1P 最小档使用 1×1/1dpi。 */
+    static CanvasSize custom(int width,int height,int density){
+        if(width<1||height<1||width>4096||height>4096||density<1||density>1000)
+            throw new IllegalArgumentException("虚拟屏规格无效");
+        return new CanvasSize(width,height,density);
+    }
     static CanvasSize from(int width,int height,int density){
         if(width<=0||height<=0||density<=0)throw new IllegalArgumentException("显示器尺寸无效");
         float scale=Math.min(1f,1920f/Math.max(width,height));
@@ -41,7 +47,7 @@ final class CanvasSize {
         return fixedEdge>0?Math.min(requested,fixedEdge):requested;
     }
     static boolean validLiveBounds(int width,int height){
-        if(width<320||height<320)return false;
+        if(width<1||height<1)return false;
         int longest=Math.max(width,height);
         return longest<=DEFAULT_MAX_EDGE||(longest<=UHD_EDGE&&(long)width*height<=UHD_PIXELS);
     }

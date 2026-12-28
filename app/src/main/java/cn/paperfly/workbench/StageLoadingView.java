@@ -74,12 +74,25 @@ final class StageLoadingView extends View {
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
         updateBackground(w,h);
-        paint.setTypeface(MEDIUM);paint.setTextSize(24*Math.min(w,h)/640f);
-        title=android.text.TextUtils.ellipsize(name,paint,w*.8f,android.text.TextUtils.TruncateAt.END).toString();
+        if(w<=0||h<=0)return;
+        // Measure in a normalized design space (short side = 640) so tiny canvases (1×1 / 2×3 / 54×96)
+        // render the same readable placeholder once the window pose scales the card to its final size.
+        float k=Math.min(w,h)/640f;
+        float designWidth=w/k;
+        paint.setTypeface(MEDIUM);paint.setTextSize(24f);
+        title=android.text.TextUtils.ellipsize(name,paint,designWidth*.8f,android.text.TextUtils.TruncateAt.END).toString();
     }
     @Override protected void onDraw(Canvas canvas){
-        super.onDraw(canvas);paint.setColor(0xfff5f6f8);paint.setShader(background);canvas.drawRect(0,0,getWidth(),getHeight(),paint);paint.setShader(null);
-        float unit=Math.min(getWidth(),getHeight())/640f,cx=getWidth()/2f,cy=getHeight()/2f;
+        super.onDraw(canvas);
+        int rw=getWidth(),rh=getHeight();
+        if(rw<=0||rh<=0)return;
+        paint.setColor(0xfff5f6f8);paint.setShader(background);canvas.drawRect(0,0,rw,rh,paint);paint.setShader(null);
+        float k=Math.min(rw,rh)/640f;
+        if(k<=0f)return;
+        canvas.save();
+        canvas.scale(k,k);
+        float w=rw/k,h=rh/k;
+        float unit=Math.min(w,h)/640f,cx=w/2f,cy=h/2f;
         // During monitor handoff the host can already be portrait while the retained
         // app buffer is still landscape. Counter the unequal scale on the badge only.
         int checkpoint=canvas.save();
@@ -112,6 +125,7 @@ final class StageLoadingView extends View {
         paint.setTypeface(REGULAR);paint.setTextSize(16*unit);paint.setColor(lightSplit?0xff636978:0xffbbcbd0);
         canvas.drawText(status,cx,cy+(lightSplit?70:77)*unit,paint);
         canvas.restoreToCount(checkpoint);
+        canvas.restore();
     }
     @Override protected void onDetachedFromWindow(){generation++;animate().cancel();revealing=false;super.onDetachedFromWindow();}
 }

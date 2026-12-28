@@ -19,6 +19,7 @@ final class WorkbenchDialog extends Dialog {
     private final ImageButton backButton;
     private final TextView breadcrumbView;
     private final int preferredWidth;
+    private final boolean overlay;
     private View anchor;
     private boolean centerAnchor,centerBelowAnchor;
     private Runnable onBack;
@@ -31,7 +32,16 @@ final class WorkbenchDialog extends Dialog {
     private final java.util.List<android.graphics.drawable.Drawable> peekOriginalBgs=new java.util.ArrayList<>();
     private android.content.DialogInterface.OnDismissListener dismissed;
     WorkbenchDialog(Activity activity,String title,String subtitle,int widthDp){
-        super(activity,R.style.WorkbenchDialogTheme);this.activity=activity;preferredWidth=widthDp;requestWindowFeature(Window.FEATURE_NO_TITLE);
+        this(activity,activity,title,subtitle,widthDp,false);
+    }
+    /** NF 版：悬浮球 / 常驻服务里使用的系统悬浮窗对话框。 */
+    static WorkbenchDialog overlay(Context context,String title,String subtitle,int widthDp){
+        WorkbenchDialog dialog=new WorkbenchDialog(null,context,title,subtitle,widthDp,true);
+        dialog.panel.setBackground(WorkbenchUi.overlayPanel(context,22));
+        return dialog;
+    }
+    private WorkbenchDialog(Activity activity,Context context,String title,String subtitle,int widthDp,boolean overlay){
+        super(context,R.style.WorkbenchDialogTheme);this.activity=activity;this.overlay=overlay;preferredWidth=widthDp;requestWindowFeature(Window.FEATURE_NO_TITLE);
         Context c=getContext();panel=new Panel(c);panel.setAccessibilityPaneTitle(title);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(16),dp(16),dp(16),dp(16));
         panel.setBackground(WorkbenchUi.glass(c,26));panel.setClipToOutline(true);
         heading=new LinearLayout(c);heading.setGravity(Gravity.CENTER_VERTICAL);heading.setPadding(dp(4),0,0,dp(12));
@@ -72,7 +82,14 @@ final class WorkbenchDialog extends Dialog {
         footer=new LinearLayout(c);footer.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);footer.setPadding(0,dp(12),0,0);footer.setVisibility(View.GONE);panel.addView(footer);
         setContentView(panel);setCanceledOnTouchOutside(true);
         Window window=getWindow();
-        window.setBackgroundDrawableResource(android.R.color.transparent);window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(.20f);window.setElevation(dp(24));window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        if(!overlay){window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(.20f);}
+        else{window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(0f);}
+        window.setElevation(dp(24));window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if(overlay){
+            window.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+            window.setGravity(Gravity.CENTER);
+        }
         // Contrast comes from the panel and dim layer, not another whole-window blur.
         panel.setOnApplyWindowInsetsListener((v,insets)->{panel.post(this::fit);return insets;});
     }
@@ -125,6 +142,19 @@ final class WorkbenchDialog extends Dialog {
         int target=canScrollDown?View.VISIBLE:View.GONE;
         if(bottomScrollFade.getVisibility()!=target)bottomScrollFade.setVisibility(target);
     }
+    /** NF 版：更紧凑的内边距，用于内容较少的小面板。 */
+    void compact(){
+        panel.setPadding(dp(14),dp(12),dp(14),dp(10));
+        heading.setPadding(dp(6),0,0,dp(8));
+        footer.setPadding(0,dp(10),0,0);
+    }
+    /** NF 版：替换标题栏的自定义内容（占用原标题文字列）。 */
+    void headingContent(View content){
+        int index=heading.indexOfChild(headingWords);
+        heading.removeView(headingWords);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMarginStart(dp(6));
+        heading.addView(content,index,lp);
+    }
     Button action(String label,boolean primary,Runnable action){Button button=WorkbenchUi.button(getContext(),label,primary);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);if(footer.getChildCount()>0)lp.leftMargin=dp(10);footer.addView(button,lp);footer.setVisibility(View.VISIBLE);button.setOnClickListener(v->action.run());return button;}
     // Start both host animations in the same frame so the stage never appears between panels.
     void replaceWith(Runnable showNext){
@@ -132,7 +162,7 @@ final class WorkbenchDialog extends Dialog {
         dismiss();
         showNext.run();
     }
-    void runAfterDismiss(Runnable action){dismiss();activity.getWindow().getDecorView().post(action);}
+    void runAfterDismiss(Runnable action){dismiss();View decor=activity!=null?activity.getWindow().getDecorView():getWindow().getDecorView();decor.post(action);}
     void row(WorkbenchIcon.Kind icon,String label,String detail,boolean arrow,boolean danger,Runnable action){LinearLayout row=WorkbenchUi.row(getContext(),icon,label,detail,arrow,danger);body.addView(row);row.setOnClickListener(v->runAfterDismiss(action));}
     Switch switchRow(WorkbenchIcon.Kind icon,String label,String detail,boolean checked,Runnable action){
         return switchRow(body,icon,label,detail,checked,action);
@@ -143,6 +173,16 @@ final class WorkbenchDialog extends Dialog {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(12);row.addView(toggle,lp);target.addView(row);
         row.setOnClickListener(v->{if(toggle.isEnabled())toggle.performClick();});
         if(action!=null)toggle.setOnClickListener(v->runAfterDismiss(action));
+        return toggle;
+    }
+    /** NF 版：原地开关行（不关闭对话框），回调带开关本身便于失败时回滚状态。 */
+    interface LiveToggle { void onToggle(boolean checked,Switch toggle); }
+    Switch switchRowLive(WorkbenchIcon.Kind icon,String label,String detail,boolean checked,LiveToggle action){
+        Context c=getContext();LinearLayout row=WorkbenchUi.row(c,icon,label,detail,false,false);Switch toggle=new Switch(c);toggle.setShowText(false);toggle.setContentDescription(label);toggle.setChecked(checked);
+        WorkbenchUi.styleSwitch(toggle);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(12);row.addView(toggle,lp);body.addView(row);
+        row.setOnClickListener(v->{if(toggle.isEnabled())toggle.performClick();});
+        if(action!=null)toggle.setOnClickListener(v->action.onToggle(toggle.isChecked(),toggle));
         return toggle;
     }
     /** Structured section header with spatial scope pill + rounded frosted group card container. */
@@ -345,8 +385,9 @@ final class WorkbenchDialog extends Dialog {
     }
     void divider(){View line=new View(getContext());line.setBackgroundColor(WorkbenchUi.LINE);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(1));lp.setMargins(dp(12),dp(8),dp(12),dp(8));body.addView(line,lp);}
     /** Stage menus stay in the host window; text editors keep a separate IME-capable window. */
-    void preferHostSurface(){if(!hasEditor(panel))hostSurface=new HostModalSurface(activity,panel,this::dismiss,this::fit);}
+    void preferHostSurface(){if(overlay||activity==null)return;if(!hasEditor(panel))hostSurface=new HostModalSurface(activity,panel,this::dismiss,this::fit);}
     void preferHostSurface(android.widget.FrameLayout targetHost){
+        if(overlay||activity==null)return;
         if(targetHost==null){preferHostSurface();return;}
         if(!hasEditor(panel))hostSurface=new HostModalSurface(targetHost,activity.getCurrentFocus(),panel,this::dismiss,this::fit);
     }
@@ -435,10 +476,25 @@ final class WorkbenchDialog extends Dialog {
         if(isShowing())fitWindow();
     }
     private void fitWindow(){
-        Rect bounds=WindowCompat.currentWindowBounds(activity);
-        WindowInsets metricsInsets=WindowCompat.currentWindowInsets(activity,activity.getWindow().getDecorView());
-        Insets safe=WindowCompat.systemBarsAndCutoutInsets(metricsInsets);
-        WindowInsets root=panel.getRootWindowInsets();int keyboard=WindowCompat.imeInsets(root).bottom;
+        Rect bounds;Insets safe;int keyboard=0;
+        if(overlay){
+            if(android.os.Build.VERSION.SDK_INT>=30){
+                WindowManager wm=(WindowManager)getContext().getSystemService(Context.WINDOW_SERVICE);
+                android.view.WindowMetrics metrics=wm.getCurrentWindowMetrics();
+                bounds=new Rect(metrics.getBounds());
+                WindowInsets wi=metrics.getWindowInsets();
+                Insets si=wi.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                safe=Insets.of(si.left,si.top,si.right,si.bottom);
+            }else{
+                android.util.DisplayMetrics dm=getContext().getResources().getDisplayMetrics();
+                bounds=new Rect(0,0,dm.widthPixels,dm.heightPixels);safe=Insets.NONE;
+            }
+        }else{
+            bounds=WindowCompat.currentWindowBounds(activity);
+            WindowInsets metricsInsets=WindowCompat.currentWindowInsets(activity,activity.getWindow().getDecorView());
+            safe=WindowCompat.systemBarsAndCutoutInsets(metricsInsets);
+            WindowInsets root=panel.getRootWindowInsets();keyboard=WindowCompat.imeInsets(root).bottom;
+        }
         if(inHost()){
             Rect usable=hostSurface.isCustomHost()
                     ?hostSurface.available(bounds,Insets.NONE,0)

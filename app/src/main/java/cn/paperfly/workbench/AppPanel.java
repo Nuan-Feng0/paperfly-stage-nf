@@ -634,6 +634,20 @@ final class AppPanel extends Dialog {
         return done;
     }
 
+    /** 长按应用行：打开 NF 二级菜单（一级菜单保留在下面但不响应操作）。 */
+    private void openAppMenu(String component, int userId, String label) {
+        if (component == null || component.isEmpty()) return;
+        if (!host.supportsClones()) {
+            Toast.makeText(activity, "这台设备没有分身能力", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String shown = label == null || label.isEmpty() ? component : label;
+        activity.getWindow().getDecorView().post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            NfPanels.showAppMenu(activity, component, userId, shown);
+        });
+    }
+
     private void addSearchControls() {
         searchRow = row();
         search = new EditText(ui);
@@ -1361,12 +1375,12 @@ final class AppPanel extends Dialog {
 
         String caption;
         if (starEditing) caption = "点按应用图标切换收藏状态 · 已收藏 " + pickerPrefs.favoriteApps.size() + " 个";
-        else if (editing) caption = "日常浏览时长按应用图标也可快速收藏";
+        else if (editing) caption = "N: 长按编辑应用/修改分身";
         else if (batchSelecting) caption = "";
         else if (folder) caption = managing ? "↑↓ 调整文件夹应用顺序" : "已固定的应用将在保存后移入此文件夹";
         else if (pinning) caption = managing ? "↑↓ 调整固定顺序 · 移除仅取消固定" : "";
         else if (choosing()) caption = managing ? "点名称设为默认主应用 · ↑↓ 调整顺序" : "点图标选择或取消，选好后保存组合";
-        else caption = managing ? "点应用切换主窗 · ↑↓ 排序 · 移除只退出工作台" : "";
+        else caption = managing ? "点应用切换主窗 · ↑↓ 排序 · 移除只退出工作台" : "N: 长按编辑应用/修改分身";
         hint.setText(caption);
         updateHintVisibility();
         updateSortButton();
@@ -2221,7 +2235,7 @@ final class AppPanel extends Dialog {
         private final TextView name;
         private final FrameLayout iconBox;
         private AppCatalog.Entry boundEntry;
-        private String component, key, renderedKey;
+        private String component, key, renderedKey, label;
         private AppCatalog.IconState renderedState;
         private int renderedVersion = -1;
         private int userId;
@@ -2285,7 +2299,7 @@ final class AppPanel extends Dialog {
             setOnClickListener(v -> launchOrChoose());
             setOnLongClickListener(v -> {
                 if (boundEntry == null || !canCustomize() || batchSelecting || starEditing) return false;
-                toggleFavoriteFromTile(boundEntry, v);
+                openAppMenu(component, userId, label);
                 return true;
             });
         }
@@ -2294,6 +2308,7 @@ final class AppPanel extends Dialog {
             boundEntry = null;
             key = null;
             component = null;
+            label = null;
             hasIcon = true;
         }
 
@@ -2306,6 +2321,7 @@ final class AppPanel extends Dialog {
             component = entry.component;
             key = entry.key;
             userId = entry.userId;
+            label = entry.name;
             name.setText(entry.name);
 
             int targetIcon = iconSize();
@@ -2501,6 +2517,11 @@ final class AppPanel extends Dialog {
             up.setOnClickListener(v -> { host.move(item.id, -1); refresh(); });
             down.setOnClickListener(v -> { host.move(item.id, 1); refresh(); });
             remove.setOnClickListener(v -> { host.remove(item.id); refresh(); });
+            setOnLongClickListener(v -> {
+                if (item == null) return false;
+                openAppMenu(item.component, item.userId, item.name);
+                return true;
+            });
             if (bounded) {
                 LinearLayout.LayoutParams moveLp = new LinearLayout.LayoutParams(dp(32), dp(32));
                 moveLp.setMarginEnd(dp(6));

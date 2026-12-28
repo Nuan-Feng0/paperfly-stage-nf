@@ -5,6 +5,7 @@ final class StandaloneWatchPolicy {
     static final long DETACHED_SCREEN_OFF_DELAY_MS = 30000L;
     static final long ATTACHED_DELAY_MS = 15000L;
     static final long ATTACHED_SCREEN_OFF_DELAY_MS = 60000L;
+    static final long DETACHED_IDLE_EXIT_MS = 5 * 60 * 1000L;
     private static final long MAX_FAILURE_DELAY_MS = 30000L;
     private static final long FAILURE_LOG_INTERVAL_MS = 30000L;
     private static final int MAX_FAILURES = 6;

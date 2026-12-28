@@ -189,7 +189,7 @@ final class LiveWindowEngine {
         try {
             if (!stagePresented) throw new IllegalStateException("工作台已暂离");
             if (surface == null || !surface.isValid() || !CanvasSize.validLiveBounds(width, height)
-                    || density < 100 || density > 640)
+                    || density < 1 || density > 1000)
                 throw new IllegalArgumentException("窗口画面参数无效");
             if(targetUser!=ownerUser&&!cloneApps.isCloneUser(targetUser))throw new SecurityException("目标用户不是本机分身");
             cn.paperfly.workbench.model.AppTarget target=new cn.paperfly.workbench.model.AppTarget(windowId,value,targetUser);
@@ -3242,7 +3242,7 @@ final class LiveWindowEngine {
     Bundle resizeOne(int id,int width,int height,int density,boolean fullscreen){
         Bundle result=new Bundle();result.putBoolean("resumed",false);Window w=windows.get(id);
         try{
-            if(w==null||!CanvasSize.validLiveBounds(width,height)||density<100||density>640)throw new IllegalArgumentException("窗口参数无效");
+            if(w==null||!CanvasSize.validLiveBounds(width,height)||density<1||density>1000)throw new IllegalArgumentException("窗口参数无效");
             if (!stagePresented) throw new IllegalStateException("工作台已暂离");
             boolean changed=w.width!=width||w.height!=height||w.density!=density;long[] frameAfter={0};
             LiveWindowActivity.Result resized=runResize(
@@ -3265,7 +3265,7 @@ final class LiveWindowEngine {
     Bundle reconfigureOne(int id,int width,int height,int density,boolean fullscreen,boolean ignoreSizeRestrictions,
                           SurfaceHandoff handoff){
         Window w=windows.get(id);
-        if(w==null||!CanvasSize.validLiveBounds(width,height)||density<100||density>640){
+        if(w==null||!CanvasSize.validLiveBounds(width,height)||density<1||density>1000){
             Bundle invalid=new Bundle();invalid.putString("detail","窗口参数无效");return invalid;
         }
         if(!stagePresented){
@@ -3403,7 +3403,7 @@ final class LiveWindowEngine {
     Bundle resize(int width,int height,int density){
         Bundle result=new Bundle();result.putIntArray("resumedDisplays",new int[0]);List<Window> changed=new ArrayList<>();
         try{
-            if(!CanvasSize.validLiveBounds(width,height)||density<100||density>640)throw new IllegalArgumentException("画布尺寸无效");
+            if(!CanvasSize.validLiveBounds(width,height)||density<1||density>1000)throw new IllegalArgumentException("画布尺寸无效");
             if (!stagePresented) throw new IllegalStateException("工作台已暂离");
             List<Window> targets=new ArrayList<>(windows.values());int[] displays=new int[targets.size()];
             for(int i=0;i<displays.length;i++)displays[i]=targets.get(i).displayId();

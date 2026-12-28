@@ -12,9 +12,9 @@ find_apk() {
   done
   return 1
 }
-APK=$(pm path cn.paperfly.workbench | find_apk)
-[ -n "$APK" ] || APK=$(pm path --user 0 cn.paperfly.workbench | find_apk)
-[ -n "$APK" ] || APK=$(cmd package path cn.paperfly.workbench | find_apk)
+APK=$(pm path cn.paperfly.workbench.nf | find_apk)
+[ -n "$APK" ] || APK=$(pm path --user 0 cn.paperfly.workbench.nf | find_apk)
+[ -n "$APK" ] || APK=$(cmd package path cn.paperfly.workbench.nf | find_apk)
 [ -n "$APK" ] || { echo 'OpenWorkbench 2.0 is not installed'; exit 42; }
 [ -x /system/bin/app_process ] || command -v app_process >/dev/null 2>&1 || { echo 'app_process is unavailable'; exit 43; }
 PID_FILE=/data/local/tmp/paperfly-workbench-server.pid

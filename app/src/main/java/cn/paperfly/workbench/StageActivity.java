@@ -52,6 +52,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import cn.paperfly.workbench.ParallelLayout.Axis;
@@ -137,6 +138,149 @@ public final class StageActivity extends Activity {
         from.startActivity(new Intent(from,StageActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_SINGLE_TOP));return true;
     }
     static void closeForLaunch(){StageActivity current=active.get();if(current!=null&&!current.ending)current.leave();}
+    static void syncStrategySwitch(){
+        StageActivity current=active.get();
+        if(current==null)return;
+        current.main.post(()->{
+            current.nfRefreshHostRefreshRateNow();
+            if(current.strategySwitch==null)return;
+            boolean on=NfScreenStrategy.fpsLimitEnabled(current);
+            if(current.strategySwitch.isChecked()==on)return;
+            current.syncingStrategySwitch=true;
+            try{current.strategySwitch.setChecked(on);}finally{current.syncingStrategySwitch=false;}
+        });
+    }
+    /** 帧数限制数值变化后，按新目标重新压低宿主窗口刷新率上限。 */
+    static void refreshHostRefreshRate(){
+        StageActivity current=active.get();
+        if(current==null)return;
+        current.main.post(current::nfRefreshHostRefreshRateNow);
+    }
+    /** NF 显示设置更新后实时刷新：边框/文本只重载样式并重画。 */
+    static void notifyRailStyleChanged(String component,int userId){
+        StageActivity current=active.get();
+        if(current==null||current.ending||current.isFinishing())return;
+        current.main.post(()->current.refreshNfRailStyles(component,userId));
+    }
+    /** NF 虚拟屏规格更新后实时刷新：按新尺寸/DPI 重配受影响的虚拟屏（component=null 表示全局）。 */
+    static void notifyNfDisplayChanged(String component,int userId){
+        StageActivity current=active.get();
+        if(current==null||current.ending||current.isFinishing())return;
+        current.main.post(()->current.refreshNfDisplayNow(component,userId));
+    }
+    /** 返回该 component+userId 当前窗口的虚拟屏逻辑 displayId；应用未打开时返回 -1。 */
+    static int nfDisplayIdFor(String component,int userId){
+        StageActivity current=active.get();
+        if(current==null||current.ending||current.isFinishing()||component==null)return -1;
+        int found=-1;
+        for(AppWindow w:current.windows){
+            if(w==null||w.removed||w.closing||w.display<0)continue;
+            if(!component.equals(w.component))continue;
+            if(userId>=0&&w.userId!=userId)continue;
+            if(w.ready)return w.display;
+            if(found<0)found=w.display;
+        }
+        return found;
+    }
+    private void refreshNfRailStyles(String component,int userId){
+        if(ending||isFinishing())return;
+        for(AppWindow w:windows){
+            if(w.removed||w.closing)continue;
+            if(component!=null&&(!component.equals(w.component)||(userId>=0&&w.userId!=userId)))continue;
+            w.reloadRailStyle();
+        }
+        if(railDecorationOverlay!=null)railDecorationOverlay.invalidate();
+    }
+    private void refreshNfDisplayNow(String component,int userId){
+        if(ending||isFinishing())return;
+        refreshNfRailStyles(component,userId);
+        layoutDirty=true;
+        liveReflow=true;
+        try{relayout(true);}catch(Throwable ignored){}
+    }
+    /** NF 自动方向：读取虚拟屏内前台 Activity 的运行期 requestedOrientation，横屏应用自动切横屏规格。 */
+    private void scheduleNfOrientationProbe(AppWindow w){
+        if(ending||paused||stopped||w==null||w.removed||w.closing||!w.nfAspectFit||w.display<=0)return;
+        long now=SystemClock.uptimeMillis();
+        if(w.nfOrientationProbePending||now-w.nfOrientationProbedAt<1200)return;
+        IWorkbenchService remote=service;
+        if(remote==null||session==null)return;
+        final int display=w.display;
+        w.nfOrientationProbedAt=now;
+        w.nfOrientationProbePending=true;
+        worker.execute(()->{
+            Bundle report;
+            try{report=remote.liveActivityLayout(display,session);}
+            catch(Exception error){report=Bundle.EMPTY;}
+            Bundle r=report;
+            main.post(()->{
+                w.nfOrientationProbePending=false;
+                if(ending||paused||stopped||service!=remote||w.removed||w.closing||w.display!=display)return;
+                if(r==null||!r.containsKey("requestedOrientation"))return;
+                int requested=r.getInt("requestedOrientation",android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                // 运行期 setRequestedOrientation 未上报（如恢复的任务）时，按系统 letterbox 内框方向推断应用方向。
+                if((requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        &&requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        &&requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                        &&requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+                        &&requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        &&requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                        &&requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                        &&requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT)
+                        &&r.getBoolean("letterboxed",false)
+                        &&r.containsKey("left")&&r.containsKey("top")&&r.containsKey("right")&&r.containsKey("bottom")){
+                    int bw=r.getInt("right")-r.getInt("left"),bh=r.getInt("bottom")-r.getInt("top");
+                    if(bw>0&&bh>0&&bw!=bh&&w.canvasWidth>0&&w.canvasHeight>0
+                            &&(bw>bh)!=(w.canvasWidth>w.canvasHeight)){
+                        requested=bw>bh
+                                ?android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                :android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+                    }
+                }
+                if(requested!=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED){
+                    w.requestedOrientation=requested;
+                    NfVirtualDisplay.learnAppOrientation(StageActivity.this,w.component,requested);
+                }
+                NfVirtualDisplay.Config resolved=NfVirtualDisplay.effective(StageActivity.this,w.component,w.userId,w.requestedOrientation);
+                if(resolved!=null&&resolved.w!=resolved.h&&w.canvasWidth>0&&w.canvasHeight>0
+                        &&(resolved.w>resolved.h)!=(w.canvasWidth>w.canvasHeight)){
+                    refreshNfDisplayNow(w.component,w.userId);
+                }
+            });
+        });
+    }
+    private void nfRefreshHostRefreshRateNow(){
+        try{
+            float local=nfHostMaxRefreshRate();
+            refreshRatePolicy.setMaxRefreshRate(externalStageActive()&&externalPresenter!=null?externalPresenter.effectiveRefreshRate(local):local);
+        }catch(Throwable ignored){}
+        try{syncHostRefreshRate(false);}catch(Throwable ignored){}
+    }
+    /** 宿主窗口刷新率上限：开启帧数限制时压到限制值以下。 */
+    private float nfHostMaxRefreshRate(){
+        float max=LiveDisplay.preferredRefreshRate(WindowCompat.activityDisplay(this));
+        try{
+            if(NfScreenStrategy.fpsLimitEnabled(this)){
+                int target=NfFpsLimit.currentTargetFps(this);
+                if(target>0&&target<max)return (float)target;
+            }
+        }catch(Throwable ignored){}
+        return max;
+    }
+    private Switch strategySwitch;
+    private boolean syncingStrategySwitch;
+    private Switch lastSplitSwitch;
+    private NfOverrides.Listener overrideWatcher;
+    private WorkbenchDialog powerOverlayMenuDialog;
+    private android.app.Dialog nfReopenAfterDismiss;
+    private Switch pendingOverlaySwitch;
+    private boolean pendingOverlayOutsideGrant;
+    private boolean pendingStrategyGrant;
+    private boolean overlayGrantCheckScheduled;
+    private RailDecorationOverlay railDecorationOverlay;
+    private boolean railDecorationOverlayShown;
+    private final float[] railMapScratch=new float[4];
+    private static final android.graphics.Typeface RAIL_TEXT_TYPEFACE=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL);
     private final PlayerBrightness playerBrightness=new PlayerBrightness();
     private int touchSlop;
     private int[] screenOnDisplays=ScreenOnPolicy.NONE;
@@ -591,7 +735,7 @@ public final class StageActivity extends Activity {
         topRailHandle=new TopRailHandle(this,this::windowMenu);
         topRailHandle.setVisibility(View.GONE);topRailHandle.setTranslationZ(dp(48));
         scene.addView(topRailHandle,new FrameLayout.LayoutParams(dp(TopRailHandle.TOUCH_WIDTH_DP),dp(TopRailHandle.TOUCH_HEIGHT_DP),Gravity.TOP|Gravity.LEFT));
-        powerOverlay=new PowerOverlayView(this,this::showMemory);
+        powerOverlay=new PowerOverlayView(this,this::showMemory,this::cleanBackgroundMemory);
         powerOverlay.setVisibility(View.GONE);powerOverlay.setTranslationZ(dp(49));
         scene.addView(powerOverlay,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT));
         addCard=new FrameLayout(this);
@@ -605,6 +749,10 @@ public final class StageActivity extends Activity {
         addCard.setOnTouchListener((v,e)->{handleRailTouch(null,e,true);return true;});
         addCard.setVisibility(View.INVISIBLE);
         scene.addView(addCard,atOrigin(dp(140),dp(100)));addCard.setTranslationZ(dp(4));
+        railDecorationOverlay=new RailDecorationOverlay();
+        // 高于径向菜单聚焦卡片(95)与遮罩(90)，低于操作按钮(100)：弹出球状菜单时卡片文本不被卡片自身盖住。
+        railDecorationOverlay.setTranslationZ(dp(97));
+        scene.addView(railDecorationOverlay,new FrameLayout.LayoutParams(-1,-1));
         parallelDividers=new ParallelDividers(this,new ParallelDividers.Listener(){
             public void tap(Axis axis,float sceneX,float sceneY,View anchor){
                 if(!resizing&&canResizeParallel())showParallelDividerMenu(axis,sceneX,sceneY,anchor);
@@ -1156,6 +1304,8 @@ public final class StageActivity extends Activity {
         },this::configurationFailed);
         loadOpenCanvasPrefs();
         dockCatalog=new DockCatalog(this);
+        overrideWatcher=()->{dockCatalog.invalidate();refreshDock();};
+        NfOverrides.watch(overrideWatcher);
         dockPopover=new DockPopover(backdropHost.scene,()->{updateDockHold();updateSecureWindowBanner();syncDisplayMirrors();});
         railRadialMenu=new RailRadialMenu(backdropHost.scene,()->{applyFrame();updateDockHold();updateSecureWindowBanner();if(!railRadialMenu.isShowing())syncRailActivity();});
         dockFolders=new DockFolderEditor(this,()->draft.snapshot().options,this::updateOptions,
@@ -1853,6 +2003,29 @@ public final class StageActivity extends Activity {
             });
         }
     }
+    private final class RailDecorationOverlay extends View {
+        RailDecorationOverlay(){
+            super(StageActivity.this);
+            setWillNotDraw(false);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            setFocusable(false);
+            setClickable(false);
+        }
+        @Override protected void onDraw(android.graphics.Canvas canvas){
+            for(AppWindow w:windows)w.drawRailDecorations(canvas);
+        }
+    }
+    private void syncRailDecorationOverlay(){
+        if(railDecorationOverlay==null)return;
+        boolean any=false;
+        for(AppWindow w:windows){
+            if(w.hasRailStyle()&&w.getVisibility()==View.VISIBLE&&!w.parallelHidden&&w.getAlpha()>0.02f){
+                any=true;break;
+            }
+        }
+        if(any||railDecorationOverlayShown)railDecorationOverlay.invalidate();
+        railDecorationOverlayShown=any;
+    }
     private final class AppWindow extends FrameLayout implements TextureView.SurfaceTextureListener,StageTouchScroll.Target,StageScrollLink.Endpoint,ExternalPointerTarget.App {
         private StageScrollLink.Sender touchSender=StageScrollLink.DIRECT;
         @Override public long scrollGeneration(android.graphics.Rect area){
@@ -1921,6 +2094,13 @@ public final class StageActivity extends Activity {
             refreshSample.reset();
         }
         final android.graphics.Rect cachedClip=new android.graphics.Rect();
+        NfRailStyle.Style railStyle;
+        boolean nfAspectFit;
+        boolean nfOrientationProbePending;
+        long nfOrientationProbedAt;
+        final android.graphics.Paint railBorderPaint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.Paint railTextPaint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.RectF railRect=new android.graphics.RectF();
         final android.graphics.Path outlinePath=new android.graphics.Path();
         final android.graphics.Matrix contentCropMatrix=new android.graphics.Matrix();
         final android.graphics.Matrix inverseCropMatrix=new android.graphics.Matrix();
@@ -2177,6 +2357,87 @@ public final class StageActivity extends Activity {
             setOnHoverListener((v,e)->genericMotion(AppWindow.this,e));
             setContentDescription("应用窗口："+name);setOnClickListener(v->selectRailWindow(this));setOnTouchListener((v,event)->handleTouch(this,event));
             setOnContextClickListener(v->!parallelMode()&&!slots.primaryCard(id)&&!railHidden()&&showRailRadialMenu(this));
+            railStyle=NfRailStyle.load(StageActivity.this,component,userId);
+        }
+        void reloadRailStyle(){
+            railStyle=NfRailStyle.load(StageActivity.this,component,userId);
+        }
+        boolean hasRailStyle(){
+            return railStyle!=null&&railStyle.visible();
+        }
+        void drawRailDecorations(android.graphics.Canvas canvas){
+            NfRailStyle.Style st=railStyle;
+            if(st==null||!st.visible()||canvasWidth<=0||canvasHeight<=0
+                    ||getVisibility()!=View.VISIBLE||parallelHidden)return;
+            float alpha=getAlpha();
+            if(alpha<=0.02f)return;
+            float density=getResources().getDisplayMetrics().density;
+            float shownScale=Math.max(0.04f,Math.abs(getScaleX()));
+            float shownScaleY=Math.max(0.04f,Math.abs(getScaleY()));
+            float rx=effectiveOutlineRadiusX(),ry=effectiveOutlineRadiusY();
+            canvas.save();
+            clipRailDecorationsToRail(canvas);
+            canvas.translate(getLeft(),getTop());
+            canvas.concat(getMatrix());
+            if(st.strokeDp>0){
+                float stroke=Math.min(st.strokeDp*density/shownScale,Math.min(canvasWidth,canvasHeight)*0.30f);
+                railBorderPaint.setStyle(android.graphics.Paint.Style.STROKE);
+                railBorderPaint.setStrokeWidth(stroke);
+                railBorderPaint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                railBorderPaint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+                int color=st.strokeColor;
+                railBorderPaint.setColor(color);
+                railBorderPaint.setAlpha(Math.round(Color.alpha(color)*alpha));
+                float half=stroke*0.5f;
+                // 边框向外扩展：线条中心外移半个线宽，整条边落在卡片轮廓外侧。
+                railRect.set(-half,-half,canvasWidth+half,canvasHeight+half);
+                canvas.drawRoundRect(railRect,rx+half,ry+half,railBorderPaint);
+            }
+            String label=st.text==null?"":st.text;
+            if(!label.isEmpty()&&st.textSizeSp>0){
+                float textPx=railsTextPx(st.textSizeSp*density/shownScale);
+                railTextPaint.setTypeface(RAIL_TEXT_TYPEFACE);
+                railTextPaint.setTextSize(textPx);
+                int textColor=st.textColor;
+                railTextPaint.setColor(textColor);
+                railTextPaint.setAlpha(Math.round(Color.alpha(textColor)*alpha));
+                android.graphics.Paint.FontMetrics fm=railTextPaint.getFontMetrics();
+                float padH=1.5f*density/shownScale;
+                float padV=0.5f*density/shownScaleY;
+                float baseline=padV-fm.ascent;
+                canvas.drawText(label,padH,baseline,railTextPaint);
+            }
+            canvas.restore();
+        }
+        /** 轨道卡片自身只沿滚动方向裁剪；外扩边框不能被卡片 0..W/H 的局部裁剪吃掉。 */
+        private void clipRailDecorationsToRail(android.graphics.Canvas canvas){
+            if(!clipApplied)return;
+            boolean fullX=cachedClip.left<=0&&cachedClip.right>=canvasWidth;
+            boolean fullY=cachedClip.top<=0&&cachedClip.bottom>=canvasHeight;
+            if(fullX&&fullY)return;
+            View parent=getParent() instanceof View?(View)getParent():null;
+            float sceneW=parent!=null&&parent.getWidth()>0?parent.getWidth():100000f;
+            float sceneH=parent!=null&&parent.getHeight()>0?parent.getHeight():100000f;
+            if(fullX){
+                float top=0f,bottom=sceneH;
+                float[] pts=railMapScratch;
+                pts[0]=0f;pts[1]=cachedClip.top;pts[2]=0f;pts[3]=cachedClip.bottom;
+                getMatrix().mapPoints(pts);
+                if(cachedClip.top>0)top=getTop()+Math.min(pts[1],pts[3]);
+                if(cachedClip.bottom<canvasHeight)bottom=getTop()+Math.max(pts[1],pts[3]);
+                canvas.clipRect(0f,top,sceneW,bottom);
+            }else if(fullY){
+                float left=0f,right=sceneW;
+                float[] pts=railMapScratch;
+                pts[0]=cachedClip.left;pts[1]=0f;pts[2]=cachedClip.right;pts[3]=0f;
+                getMatrix().mapPoints(pts);
+                if(cachedClip.left>0)left=getLeft()+Math.min(pts[0],pts[2]);
+                if(cachedClip.right<canvasWidth)right=getLeft()+Math.max(pts[0],pts[2]);
+                canvas.clipRect(left,0f,right,sceneH);
+            }
+        }
+        private float railsTextPx(float value){
+            return Math.max(4f,Math.min(value,canvasHeight*0.35f));
         }
         @Override public ExternalPointerTarget.Shape pointerShape(float localX,float localY){
             return ExternalPointerTarget.Shape.ARROW;
@@ -2330,6 +2591,7 @@ public final class StageActivity extends Activity {
             main.post(StageActivity.this::syncRailActivity);
         }
         void showFrame(){
+            if(texture!=null&&texture.getAlpha()!=1f)texture.setAlpha(1f);
             if(region!=null&&slice==null&&ready&&frames>0){
                 syncContentCrop(false,0f,0f);
                 syncOutline();
@@ -2403,6 +2665,10 @@ public final class StageActivity extends Activity {
                 if(!paused&&!stopped&&!ending){
                     main.removeCallbacks(portraitTick);
                     main.postDelayed(portraitTick,PORTRAIT_PROBE_INTERVAL_MS);
+                }
+                if(nfAspectFit){
+                    scheduleNfOrientationProbe(this);
+                    main.postDelayed(()->{if(!removed&&!closing&&nfAspectFit)scheduleNfOrientationProbe(this);},1800);
                 }
             }
             if(load!=null){
@@ -6003,7 +6269,7 @@ public final class StageActivity extends Activity {
                 else w.pose.applyHorizontalWindow(w,x,y,width,height,w.canvasWidth,w.canvasHeight,(float)w.tilt.value,frameLayout.perspectiveCenterX());
             }else if(sharedSplit)w.pose.applyWindow(w,x,y,width,height,w.canvasWidth,w.canvasHeight,(float)w.tilt.value,frameHorizon,groupBounds.width(),style.railRight?groupBounds.right:groupBounds.left);
             else w.pose.applyWindow(w,x,y,width,height,w.canvasWidth,w.canvasHeight,(float)w.tilt.value,frameHorizon);
-            boolean coverCropEligible=!w.portraitCanvas&&!card.effectiveFreeform();
+            boolean coverCropEligible=!w.portraitCanvas&&!card.effectiveFreeform()&&!w.nfAspectFit;
             boolean allowCoverCrop=!previewing(w)&&!iconCard&&!railHiddenSide
                     &&((side&&(oneStep||horizontalRailMode)&&(w.canvasStale||coverCropEligible))
                        ||(!side&&oneStepProgress>=1f&&(w.canvasStale||(coverCropEligible&&(card.apps.size()==1||w.cropApplied)))&&!presentation.workspaceFullscreen()));
@@ -6013,15 +6279,16 @@ public final class StageActivity extends Activity {
             w.syncOutline();
             boolean settledSide=side&&!railHiddenMode&&!oneStep&&!w.railDragging&&!radialHighlighted&&Math.abs(w.width.value-windowTarget(w).width())<1;
             if(settledSide){
+                float viewX=w.pose.fittedX(),viewY=w.pose.fittedY(),viewW=w.pose.fittedWidth(),viewH=w.pose.fittedHeight();
                 if(horizontalRailMode){
-                    float scaleX=width/w.canvasWidth;
-                    int clipLeft=Math.max(0,Math.min(w.canvasWidth,(int)Math.ceil((frameLeft-x)/scaleX)));
-                    int clipRight=Math.max(clipLeft,Math.min(w.canvasWidth,(int)Math.floor((frameRight-x)/scaleX)));
+                    float scaleX=viewW/w.canvasWidth;
+                    int clipLeft=Math.max(0,Math.min(w.canvasWidth,(int)Math.ceil((frameLeft-viewX)/scaleX)));
+                    int clipRight=Math.max(clipLeft,Math.min(w.canvasWidth,(int)Math.floor((frameRight-viewX)/scaleX)));
                     w.syncClipBounds(true,clipLeft,0,clipRight,w.canvasHeight);
                 }else{
-                    float scaleY=height/w.canvasHeight;
-                    int top=Math.max(0,Math.min(w.canvasHeight,(int)Math.ceil((frameTop-y)/scaleY)));
-                    int bottom=Math.max(top,Math.min(w.canvasHeight,(int)Math.floor((frameBottom-y)/scaleY)));
+                    float scaleY=viewH/w.canvasHeight;
+                    int top=Math.max(0,Math.min(w.canvasHeight,(int)Math.ceil((frameTop-viewY)/scaleY)));
+                    int bottom=Math.max(top,Math.min(w.canvasHeight,(int)Math.floor((frameBottom-viewY)/scaleY)));
                     w.syncClipBounds(true,0,top,w.canvasWidth,bottom);
                 }
             }
@@ -6158,6 +6425,7 @@ public final class StageActivity extends Activity {
         syncResizeVeil();
         updateSplitDivider();
         syncDisplayMirrors();
+        syncRailDecorationOverlay();
         backdropHost.scene.setRailOverMirror(railOverMirror&&anyDisplayMirrorActive);
     }
     private void syncAddCardChrome(int width,int height){
@@ -6293,6 +6561,7 @@ public final class StageActivity extends Activity {
         updateSplitDivider();
         presentedOpenCanvas=ocLayout;
         syncDisplayMirrors();
+        syncRailDecorationOverlay();
     }
     private void applyParallelWindowPose(AppWindow w){
         if(w.width.value>0&&w.height.value>0)w.pose.applyBounds(w,(float)w.x.value,(float)w.y.value,
@@ -6539,6 +6808,16 @@ public final class StageActivity extends Activity {
                     ()->openOnPhysicalDisplay(physicalTarget)));
         }
         actions.add(new RailRadialMenu.Action(
+                WorkbenchIcon.Kind.DISPLAY,
+                "设置「"+title+"」的虚拟屏分辨率、边框与文本",
+                false,false,
+                ()->main.postDelayed(()->{
+                    if(ending||isFinishing()||isDestroyed())return;
+                    AppWindow current=byId(target.id);
+                    if(current==null||current.removed||current.closing)return;
+                    NfDisplayPanel.show(StageActivity.this,current.component,current.userId,current.packageName);
+                },160)));
+        actions.add(new RailRadialMenu.Action(
                 WorkbenchIcon.Kind.CLOSE,
                 "关闭 "+title,
                 false,true,
@@ -6559,6 +6838,133 @@ public final class StageActivity extends Activity {
         railRadialMenu.show(cardId,bounds.left,bounds.top,bounds.right,bounds.bottom,
                 0f,0f,scene.getWidth(),safeBottom,placement,actions);
         return railRadialMenu.isShowing();
+    }
+    private void applyRailStyle(String component,int userId,NfRailStyle.Style style){
+        NfRailStyle.save(this,component,userId,style);
+        for(AppWindow item:windows){
+            if(component.equals(item.component)&&item.userId==userId&&!item.removed)item.reloadRailStyle();
+        }
+        syncRailDecorationOverlay();
+        if(railDecorationOverlay!=null)railDecorationOverlay.invalidate();
+    }
+    private void showRailStyleDialog(AppWindow w){
+        if(w==null||w.removed||w.closing||ending||isFinishing()||isDestroyed())return;
+        final String component=w.component;
+        final int userId=w.userId;
+        final String appName=w.name;
+        final NfRailStyle.Style style=NfRailStyle.load(this,component,userId);
+        WorkbenchDialog dialog=new WorkbenchDialog(this,appName,null,420);
+        dialog.compact();
+        android.widget.ScrollView scroll=dialog.body.getParent() instanceof android.widget.ScrollView?(android.widget.ScrollView)dialog.body.getParent():null;
+        final Runnable apply=()->{
+            int scrollY=scroll==null?0:scroll.getScrollY();
+            applyRailStyle(component,userId,style);
+            if(scroll!=null){
+                scroll.scrollTo(0,scrollY);
+                scroll.post(()->{
+                    if(dialog.isShowing()&&scroll.getScrollY()!=scrollY)scroll.scrollTo(0,scrollY);
+                });
+            }
+        };
+
+        LinearLayout textHead=new LinearLayout(this);
+        textHead.setGravity(Gravity.CENTER_VERTICAL);
+        textHead.setPadding(dp(6),dp(2),dp(6),0);
+        TextView textLabel=WorkbenchUi.text(this,"文本",14,WorkbenchUi.INK);
+        textLabel.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+        textHead.addView(textLabel,new LinearLayout.LayoutParams(0,-2,1));
+        android.widget.EditText inputBox=new android.widget.EditText(this);
+        inputBox.setSingleLine(true);
+        inputBox.setGravity(Gravity.CENTER_VERTICAL);
+        inputBox.setTextSize(14);
+        inputBox.setTextColor(WorkbenchUi.INK);
+        inputBox.setBackground(WorkbenchUi.field(this,10));
+        inputBox.setPadding(dp(10),0,dp(10),0);
+        inputBox.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(24)});
+        inputBox.setContentDescription("输入文本");
+        inputBox.setText(style.text==null?"":style.text);
+        if(inputBox.getText().length()>0)inputBox.setSelection(inputBox.getText().length());
+        textHead.addView(inputBox,new LinearLayout.LayoutParams(dp(210),dp(34)));
+        dialog.body.addView(textHead);
+        inputBox.addTextChangedListener(new android.text.TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){}
+            @Override public void afterTextChanged(android.text.Editable s){
+                style.text=s==null?"":s.toString();
+                apply.run();
+            }
+        });
+
+        addRailColorRow(dialog.body,null,style.textColor,color->{
+            style.textColor=color;
+            apply.run();
+        });
+        compactRailSlider(WorkbenchUi.slider(this,dialog.body,"",style.textSizeSp,0,NfRailStyle.MAX_TEXT_SIZE_SP,"sp",value->{
+            style.textSizeSp=value;
+            apply.run();
+        }));
+
+        TextView borderLabel=WorkbenchUi.text(this,"边框",14,WorkbenchUi.INK);
+        borderLabel.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));
+        borderLabel.setPadding(dp(6),dp(8),dp(6),0);
+        dialog.body.addView(borderLabel);
+        addRailColorRow(dialog.body,null,style.strokeColor,color->{
+            style.strokeColor=color;
+            apply.run();
+        });
+        compactRailSlider(WorkbenchUi.slider(this,dialog.body,"",style.strokeDp,0,NfRailStyle.MAX_STROKE_DP,"dp",value->{
+            style.strokeDp=value;
+            apply.run();
+        }));
+
+        dialog.action("清除",false,()->{
+            applyRailStyle(component,userId,new NfRailStyle.Style(0,0xffffffff,"",0xffffffff,12));
+            dialog.dismiss();
+        });
+        dialog.action("完成",true,dialog::dismiss);
+        if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        showWorkbenchDialog(dialog);
+    }
+    private void compactRailSlider(android.widget.SeekBar bar){
+        if(bar==null)return;
+        if(bar.getLayoutParams()!=null){
+            bar.getLayoutParams().height=dp(36);
+            bar.setLayoutParams(bar.getLayoutParams());
+        }
+        bar.setPadding(bar.getPaddingLeft(),0,bar.getPaddingRight(),0);
+    }
+    private void addRailColorRow(LinearLayout body,String title,int initial,java.util.function.IntConsumer onPick){
+        final int[] palette={0xffffffff,0xff111418,0xffff5f57,0xffff9f0a,0xffffd60a,0xff30d158,0xff64d2ff,0xff0a84ff,0xffbf5af2,0xffff375f};
+        LinearLayout row=new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(6),dp(2),dp(6),dp(2));
+        if(title!=null&&!title.isEmpty())row.addView(WorkbenchUi.text(this,title,12,WorkbenchUi.MUTED));
+        final View[] dots=new View[palette.length];
+        final int[] selected={-1};
+        for(int i=0;i<palette.length;i++)if(palette[i]==initial){selected[0]=i;break;}
+        for(int i=0;i<palette.length;i++){
+            final int index=i;
+            View dot=new View(this);
+            dots[i]=dot;
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(20),dp(20));
+            lp.setMarginStart(dp(6));
+            styleRailColorDot(dot,palette[i],selected[0]==i);
+            dot.setOnClickListener(v->{
+                selected[0]=index;
+                onPick.accept(palette[index]);
+                for(int k=0;k<dots.length;k++)styleRailColorDot(dots[k],palette[k],selected[0]==k);
+            });
+            row.addView(dot,lp);
+        }
+        body.addView(row,new LinearLayout.LayoutParams(-1,-2));
+    }
+    private void styleRailColorDot(View dot,int color,boolean selected){
+        android.graphics.drawable.GradientDrawable shape=WorkbenchUi.shape(this,color,999);
+        shape.setStroke(dp(selected?2:1),selected?WorkbenchUi.ACCENT:0x66ffffff);
+        dot.setBackground(shape);
+        dot.setScaleX(selected?1.16f:1f);
+        dot.setScaleY(selected?1.16f:1f);
     }
     private void toggleRailCardActive(AppWindow w){
         if(ending||w==null||w.removed||w.closing||floatingControlsMode()||oneStepMode())return;
@@ -7211,6 +7617,7 @@ public final class StageActivity extends Activity {
     @Override public void onBackPressed(){if(ending||switchingDefinition)return;if(backGesture!=null)backGesture.systemBack();else sendBack();}
     @Override public void onWindowFocusChanged(boolean hasFocus){
         super.onWindowFocusChanged(hasFocus);
+        if(hasFocus){NfResolutionPanel.onHostResume(this);scheduleOverlayGrantSettle();}
         focusGate.hostFocusChanged(hasFocus,SystemClock.uptimeMillis());
         if(desktopController!=null)desktopController.onHostFocusChanged(hasFocus);
         if(!hasFocus){cancelCornerDrag();keyboard.discardPending();}
@@ -8448,7 +8855,7 @@ public final class StageActivity extends Activity {
         WindowManager.LayoutParams attributes=getWindow().getAttributes();
         // Keep cutout policy constant so fullscreen does not change the host configuration.
         attributes.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        float localMaxRate=LiveDisplay.preferredRefreshRate(WindowCompat.activityDisplay(this));
+        float localMaxRate=nfHostMaxRefreshRate();
         refreshRatePolicy.setMaxRefreshRate(externalPresenter!=null?externalPresenter.effectiveRefreshRate(localMaxRate):localMaxRate);
         long now=SystemClock.uptimeMillis();
         boolean activeMotion=isHostMotionActive();
@@ -8475,7 +8882,7 @@ public final class StageActivity extends Activity {
         if(window==null)return;
         // Sleep can change the available physical modes without a configuration change.
         if(returningFromStop){
-            float local=LiveDisplay.preferredRefreshRate(WindowCompat.activityDisplay(this));
+            float local=nfHostMaxRefreshRate();
             refreshRatePolicy.setMaxRefreshRate(externalStageActive()?externalPresenter.effectiveRefreshRate(local):local);
         }
         long now=SystemClock.uptimeMillis();
@@ -8846,10 +9253,25 @@ public final class StageActivity extends Activity {
         scheduleLoads();syncRailActivity();updateSecureWindowBanner();
     }
     private void changed(){
+        rememberCleanKeepPackages();
         refreshDock();memoryGeneration++;saveState();if(appPanel!=null)appPanel.refresh();renderMemory();
         if(oneStepMode()&&oneStepController!=null)oneStepController.syncWindows();
         if(presentation.immersive()||presentation.stageEnlarged()||layoutDirty)main.post(this::relayout);
         scheduleMemory(MemorySamplingPolicy.Trigger.CHANGED,false);syncRailActivity();syncTransferCatchers();
+    }
+    private void rememberCleanKeepPackages(){
+        try{
+            ArrayList<String> keep=new ArrayList<>();
+            for(AppWindow w:windows)if(w!=null&&w.packageName!=null&&!w.packageName.isEmpty())keep.add(w.packageName);
+            NfMemoryCleaner.rememberPackages(this,keep);
+        }catch(Throwable ignored){}
+    }
+    private void cleanBackgroundMemory(){
+        if(ending||isFinishing()||isDestroyed())return;
+        notice("正在清理内存…");
+        NfMemoryCleaner.cleanAsync(this,message->{
+            if(!ending&&!isFinishing()&&!isDestroyed())notice(message);
+        });
     }
     private MemorySamplingPolicy memoryPolicy(){
         boolean detail=memoryDialog!=null&&memoryDialog.isShowing();
@@ -8974,6 +9396,7 @@ public final class StageActivity extends Activity {
     private void setPowerOverlayEnabled(boolean enabled,boolean announce){
         if(powerOverlayEnabled==enabled)return;
         powerOverlayEnabled=enabled;
+        NfScreenStrategy.setPowerOverlayOn(this,enabled);
         syncPowerOverlay();
         saveMenuPreferences();
         syncSideSecondaryAction();
@@ -8988,9 +9411,11 @@ public final class StageActivity extends Activity {
             positionPowerOverlay();
             powerOverlay.render(powerMonitor.latest());
         }
+        NfPowerOverlayService.sync(this);
     }
     private void positionPowerOverlay(){
         if(powerOverlay==null||scene==null||scene.getWidth()==0||scene.getHeight()==0)return;
+        powerOverlay.refreshForConfiguration();
         float uiDensity=getResources().getDisplayMetrics().density;
         float spatialMapW=spatialMode()&&board!=null?board.mapVisibleWidthDp():0f;
         StageChromePolicy.GlobalControl ctrl=globalControl();
@@ -9020,19 +9445,146 @@ public final class StageActivity extends Activity {
         showMemory(null,null);
     }
     private void showMemory(View anchor,Runnable onBack){
-        if(ending)return;WorkbenchDialog dialog=new WorkbenchDialog(this,"内存与功耗","功耗每 2 秒 · 内存每 15 秒更新",480).panelSurface();
+        if(ending)return;
+        if(NfResolutionPanel.isShowing())return;
+        WorkbenchDialog dialog=new WorkbenchDialog(this,"内存与功耗","功耗每 2 秒 · 内存每 15 秒更新",480).panelSurface();
         if(anchor!=null)dialog.anchoredTo(anchor);
         if(onBack!=null)dialog.backAction("主菜单",onBack);
         powerRows=WorkbenchUi.column(dialog.getContext());dialog.body.addView(powerRows);
-        LinearLayout overlayGroup=dialog.settingsGroup("右上角功耗浮标","屏幕右上角");
-        dialog.switchRowLive(overlayGroup,WorkbenchIcon.Kind.LIVE,"常驻功耗浮标",
-                "在工作台角落悬浮显示功耗与温度，支持拖动（拨动即时生效）",powerOverlayEnabled,false,
-                isChecked->setPowerOverlayEnabled(isChecked,false));
+        View strategyRow=splitRow(null,"N: 屏幕策略","打开以启用帧数限制",NfScreenStrategy.fpsLimitEnabled(this),
+                ()->{dialog.dismiss();main.post(()->NfResolutionPanel.show(this,this::reopenMemoryPanel));},
+                (checked,sw)->{
+                    if(syncingStrategySwitch)return;
+                    NfScreenStrategy.setFpsLimitEnabled(this,checked);
+                    notice(checked?"已开启帧数限制":"已关闭帧数限制");
+                });
+        dialog.body.addView(strategyRow);strategySwitch=lastSplitSwitch;
+        View powerRow=splitRow(null,"N: 省电模式","CPU / GPU / 总线限频档位",NfScreenStrategy.powerSaveOn(this),
+                ()->{dialog.dismiss();main.post(()->NfPowerSavePanel.show(this,this::reopenMemoryPanel));},
+                (checked,sw)->{
+                    NfScreenStrategy.setPowerSaveOn(this,checked);
+                    notice(checked?"已开启省电模式":"已关闭省电模式");
+                });
+        dialog.body.addView(powerRow);
+        View overlaySettingsRow=splitRow(null,"N: 功耗浮标设置","常驻浮标、应用外显示、浮标高度",powerOverlayEnabled,
+                ()->{dialog.dismiss();main.post(this::showPowerOverlayMenu);},
+                (checked,sw)->setPowerOverlayEnabled(checked,false));
+        dialog.body.addView(overlaySettingsRow);
+        View bootRow=splitRow(null,"N: 自动保持",null,NfScreenStrategy.allAutoStart(this),
+                ()->{dialog.dismiss();main.post(this::showAutoStartMenu);},
+                (checked,sw)->{
+                    NfScreenStrategy.setAllAutoStart(this,checked);
+                    notice(checked?"已开启自动保持（五项全开）":"已关闭自动保持（五项全关）");
+                });
+        dialog.body.addView(bootRow);
         dialog.divider();
         memoryRows=WorkbenchUi.column(dialog.getContext());dialog.body.addView(memoryRows);dialog.divider();
         TextView note=WorkbenchUi.text(dialog.getContext(),"功耗为整机电池端估算（含屏幕与系统），受机型电流精度及充放电状态影响；按需低频采样，关闭后不占后台。内存按进程 PSS 估计，包含应用原有内存。",12,WorkbenchUi.MUTED_READABLE);note.setPadding(dp(12),0,dp(12),dp(8));note.setLineSpacing(0f,1.2f);dialog.body.addView(note);
         dialog.action(onBack!=null?"返回主菜单":"完成",false,()->{if(onBack!=null)dialog.runAfterDismiss(onBack);else dialog.dismiss();});
         memoryDialog=dialog;showWorkbenchDialog(dialog);renderMemory();renderPower();scheduleMemory(MemorySamplingPolicy.Trigger.OPEN,false);schedulePower(true);
+    }
+    private interface SplitToggle { void onToggle(boolean checked,Switch sw); }
+    private View splitRow(WorkbenchIcon.Kind icon,String label,String detail,boolean checked,Runnable onMenu,SplitToggle onToggle){
+        LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(dp(64));
+        LinearLayout left=new LinearLayout(this);left.setGravity(Gravity.CENTER_VERTICAL);left.setPadding(dp(14),dp(12),dp(8),dp(12));left.setBackground(WorkbenchUi.touch(this,0,14));
+        if(icon!=null)left.addView(WorkbenchUi.icon(this,icon,WorkbenchUi.ACCENT),new LinearLayout.LayoutParams(dp(22),dp(22)));
+        LinearLayout words=WorkbenchUi.column(this);TextView title=WorkbenchUi.text(this,label,15,WorkbenchUi.INK);title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));words.addView(title);
+        if(detail!=null&&!detail.isEmpty()){TextView subtitle=WorkbenchUi.text(this,detail,12,WorkbenchUi.MUTED);subtitle.setPadding(0,dp(4),0,0);subtitle.setMaxLines(2);subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(subtitle);}
+        LinearLayout.LayoutParams wordsLp=new LinearLayout.LayoutParams(0,-2,1);wordsLp.leftMargin=icon==null?0:dp(14);left.addView(words,wordsLp);
+        left.addView(WorkbenchUi.icon(this,WorkbenchIcon.Kind.NEXT,WorkbenchUi.MUTED),new LinearLayout.LayoutParams(dp(16),dp(16)));
+        left.setOnClickListener(v->{if(onMenu!=null)onMenu.run();});
+        row.addView(left,new LinearLayout.LayoutParams(0,-2,1));
+        View line=new View(this);line.setBackgroundColor(WorkbenchUi.LINE);row.addView(line,new LinearLayout.LayoutParams(dp(1),dp(38)));
+        LinearLayout right=new LinearLayout(this);right.setGravity(Gravity.CENTER);right.setPadding(dp(10),dp(8),dp(12),dp(8));right.setBackground(WorkbenchUi.touch(this,0,14));
+        Switch sw=new Switch(this);sw.setShowText(false);sw.setContentDescription(label);sw.setChecked(checked);WorkbenchUi.styleSwitch(sw);right.addView(sw);lastSplitSwitch=sw;
+        if(onToggle!=null){sw.setOnCheckedChangeListener((b,isChecked)->onToggle.onToggle(isChecked,sw));right.setOnClickListener(v->{if(sw.isEnabled())sw.setChecked(!sw.isChecked());});}
+        row.addView(right,new LinearLayout.LayoutParams(-2,-2));
+        return row;
+    }
+    void reopenMemoryPanel(){
+        if(ending||paused||stopped||isFinishing()||isDestroyed())return;
+        if(NfResolutionPanel.isShowing()||NfPowerSavePanel.isShowing())return;
+        if(activeDialog!=null&&activeDialog.isShowing())return;
+        if(memoryDialog!=null&&memoryDialog.isShowing())return;
+        showMemory();
+    }
+    private void showPowerOverlayMenu(){
+        if(ending||paused||stopped||isFinishing()||isDestroyed())return;
+        if(powerOverlayMenuDialog!=null&&powerOverlayMenuDialog.isShowing())return;
+        NfPowerMenu.Host host=new NfPowerMenu.Host(){
+            @Override public android.content.Context context(){return StageActivity.this;}
+            @Override public void toast(String message){notice(message);}
+            @Override public void requestOverlayPermission(Switch toggle){
+                pendingOverlayOutsideGrant=true;pendingOverlaySwitch=toggle;
+                notice("请先允许「显示在其他应用上层」，授权后自动开启");
+                boolean opened=false;
+                try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,android.net.Uri.parse("package:"+getPackageName())));opened=true;}catch(Throwable ignored){}
+                if(!opened){pendingOverlayOutsideGrant=false;pendingOverlaySwitch=null;notice("无法打开悬浮窗授权页面");}
+            }
+            @Override public void onPowerOverlayChanged(boolean enabled){setPowerOverlayEnabled(enabled,false);}
+            @Override public void onOverlayOutsideChanged(boolean enabled){syncPowerOverlay();}
+            @Override public void onOverlayHeightChanged(int heightDp){
+                if(powerOverlay!=null){powerOverlay.refreshForConfiguration();powerOverlay.post(StageActivity.this::positionPowerOverlay);}
+                NfPowerOverlayService.refresh(StageActivity.this);
+            }
+        };
+        WorkbenchDialog dialog=NfPowerMenu.createInApp(this,host);
+        powerOverlayMenuDialog=dialog;
+        nfReopenAfterDismiss=dialog;
+        showWorkbenchDialog(dialog);
+    }
+    private void showAutoStartMenu(){
+        if(ending||paused||stopped||isFinishing()||isDestroyed())return;
+        WorkbenchDialog dialog=new WorkbenchDialog(this,"自动保持","开机自启，并持续守护以下项目，可分别开关",420);
+        dialog.switchRowLive(WorkbenchIcon.Kind.SHORTCUT,"悬浮球自动保持",null,NfScreenStrategy.bootFloating(this),(checked,sw)->NfScreenStrategy.setBootFloating(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.PHYSICAL_SCREEN,"分辨率与屏幕方向保持",null,NfScreenStrategy.bootOrientation(this),(checked,sw)->NfScreenStrategy.setBootOrientation(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE,"挂机模式自动保持",null,NfScreenStrategy.bootHang(this),(checked,sw)->NfScreenStrategy.setBootHang(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.FPS,"帧数限制自动保持",null,NfScreenStrategy.bootFps(this),(checked,sw)->NfScreenStrategy.setBootFps(this,checked));
+        dialog.switchRowLive(WorkbenchIcon.Kind.LIVE,"省电模式自动保持",null,NfScreenStrategy.bootPower(this),(checked,sw)->NfScreenStrategy.setBootPower(this,checked));
+        dialog.action("完成",false,dialog::dismiss);
+        nfReopenAfterDismiss=dialog;
+        showWorkbenchDialog(dialog);
+    }
+    private void scheduleOverlayGrantSettle(){
+        if(!pendingOverlayOutsideGrant&&!pendingStrategyGrant)return;
+        if(overlayGrantCheckScheduled)return;
+        overlayGrantCheckScheduled=true;
+        main.postDelayed(()->{overlayGrantCheckScheduled=false;settleOverlayGrants();},350L);
+    }
+    private void settleOverlayGrants(){
+        if(!pendingOverlayOutsideGrant&&!pendingStrategyGrant)return;
+        if(ending||isFinishing()||isDestroyed())return;
+        if(paused||stopped||!hasWindowFocus()){
+            if(!paused&&!stopped)scheduleOverlayGrantSettle();
+            return;
+        }
+        boolean can=android.provider.Settings.canDrawOverlays(this);
+        if(pendingOverlayOutsideGrant){
+            pendingOverlayOutsideGrant=false;
+            Switch sw=pendingOverlaySwitch;pendingOverlaySwitch=null;
+            if(can){
+                if(powerOverlayEnabled&&!NfScreenStrategy.overlayOutside(this))NfScreenStrategy.setOverlayOutside(this,true);
+                syncPowerOverlay();
+                if(sw!=null)sw.setChecked(true);
+                notice("已开启应用外悬浮球");
+            }else{
+                if(sw!=null)sw.setChecked(false);
+                notice("未授予悬浮窗权限");
+            }
+        }
+        if(pendingStrategyGrant){
+            pendingStrategyGrant=false;
+            if(can&&NfScreenStrategy.A.equals(NfScreenStrategy.mode(this))){
+                if(!NfScreenStrategy.enabled(this))NfScreenStrategy.setEnabled(this,true);
+                syncingStrategySwitch=true;
+                try{if(strategySwitch!=null)strategySwitch.setChecked(true);}finally{syncingStrategySwitch=false;}
+                notice("已开启屏幕策略："+NfScreenStrategy.modeLabel(NfScreenStrategy.A));
+            }else{
+                syncingStrategySwitch=true;
+                try{if(strategySwitch!=null)strategySwitch.setChecked(false);}finally{syncingStrategySwitch=false;}
+                if(!can)notice("未授予悬浮窗权限，已取消开启");
+            }
+        }
     }
     private void leave(){leave(null);}
     private void leave(Runnable afterClose){
@@ -9668,7 +10220,7 @@ public final class StageActivity extends Activity {
         // A translucent activity may pause us without stopping us. Discard
         // both the lifted pose and neighbour spring targets before it draws.
         if(!ending&&!switchingDefinition&&(canvasDisplaced||displaced&&hyperMode()))arrange(false);
-        refreshRatePolicy.reset();syncHostRefreshRate(false);syncKeepScreenOn();syncTouchLayer();main.removeCallbacks(portraitTick);main.removeCallbacks(powerTick);portraitHint.hide();secureWindowBanner.hide();imeCompatBanner.hide();dismissDockInteraction();parallelEdgeGesture.cancel();parallelEdgeGesture.updateExclusion(false);setParallelControlsVisible(false);updateDockHold();super.onPause();}
+        refreshRatePolicy.reset();syncHostRefreshRate(false);syncKeepScreenOn();syncTouchLayer();main.removeCallbacks(portraitTick);main.removeCallbacks(powerTick);portraitHint.hide();secureWindowBanner.hide();imeCompatBanner.hide();dismissDockInteraction();parallelEdgeGesture.cancel();parallelEdgeGesture.updateExclusion(false);setParallelControlsVisible(false);updateDockHold();NfPowerOverlayService.setHostForeground(false);super.onPause();}
     private void handlePendingAppLockResume(String unlockedId){
         if(ending||paused||stopped||switchingDefinition||pendingAppLockWindowId==null)return;
         String pendingId=pendingAppLockWindowId;
@@ -9864,6 +10416,16 @@ public final class StageActivity extends Activity {
         main.removeCallbacks(deferredDesktopHandoff);
         boolean returningFromStop=stopped;
         super.onResume();paused=false;stopped=false;stageBackgroundPrepared=false;
+        NfPowerOverlayService.setHostForeground(true);
+        rememberCleanKeepPackages();
+        if(powerOverlay!=null){powerOverlay.syncPositionFromPrefs();powerOverlay.refreshForConfiguration();positionPowerOverlay();}
+        boolean prefOverlayOn=NfScreenStrategy.powerOverlayOn(this);
+        if(powerOverlayEnabled!=prefOverlayOn){
+            powerOverlayEnabled=prefOverlayOn;
+            syncPowerOverlay();
+            saveMenuPreferences();
+            schedulePower(true);
+        }
         clearLauncherPin();
         if(!started&&draft!=null)connect();
         if(notificationSettings!=null)notificationSettings.refresh();
@@ -9901,6 +10463,8 @@ public final class StageActivity extends Activity {
         if(oneStepController!=null)oneStepController.onResume();
         if(externalPresenter!=null)externalPresenter.onResume();
         syncTransferCatchers();
+        NfResolutionPanel.onHostResume(this);
+        scheduleOverlayGrantSettle();
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
@@ -10506,7 +11070,7 @@ public final class StageActivity extends Activity {
         if(desktopController!=null)desktopController.clearVeilsImmediate();
         if(externalPresenter!=null)externalPresenter.close();
         if(externalDisplay!=null)externalDisplay.close();
-        releaseAllDisplayMirrors();backgroundPickReturn=null;main.removeCallbacks(relaxRefreshRate);main.removeCallbacks(flushPendingImeCompat);main.removeCallbacks(transferEdgeScrollTick);unregisterDefaultImeObserver();unregisterScreenOffUnlockReceiver();if(rotationController!=null)rotationController.onDestroy();if(transferController!=null)transferController.destroy();if(oneStepController!=null)oneStepController.release();if(touchLayer!=null)touchLayer.close();if(imeLayer!=null)imeLayer.close();if(backGesture!=null)backGesture.close();if(active.get()==this){active.clear();WorkbenchUriDispatch.shared().cancel(queuedUriToken);queuedUriToken=null;}BridgeState.remove(bridgeListener);if(!ending)release();ending=true;uriCommandGeneration++;worker.shutdown();sampler.shutdown();icons.shutdownNow();background.close();dockRecents.close();uriRecents.close();if(dockCatalog!=null)dockCatalog.close();if(packageEvents!=null)packageEvents.close();super.onDestroy();}
+        releaseAllDisplayMirrors();backgroundPickReturn=null;main.removeCallbacks(relaxRefreshRate);main.removeCallbacks(flushPendingImeCompat);main.removeCallbacks(transferEdgeScrollTick);unregisterDefaultImeObserver();unregisterScreenOffUnlockReceiver();if(rotationController!=null)rotationController.onDestroy();if(transferController!=null)transferController.destroy();if(oneStepController!=null)oneStepController.release();if(touchLayer!=null)touchLayer.close();if(imeLayer!=null)imeLayer.close();if(backGesture!=null)backGesture.close();if(active.get()==this){active.clear();WorkbenchUriDispatch.shared().cancel(queuedUriToken);queuedUriToken=null;}BridgeState.remove(bridgeListener);if(!ending)release();ending=true;uriCommandGeneration++;worker.shutdown();sampler.shutdown();icons.shutdownNow();background.close();dockRecents.close();uriRecents.close();if(dockCatalog!=null)dockCatalog.close();if(packageEvents!=null)packageEvents.close();NfOverrides.unwatch(overrideWatcher);super.onDestroy();}
     @Override public void onConfigurationChanged(Configuration config){
         desktopMouse.exit();
         if(oneStepController!=null)oneStepController.cancelVideoDrag();
@@ -10541,7 +11105,7 @@ public final class StageActivity extends Activity {
         if(openCanvasOverlay!=null)openCanvasOverlay.cancelInteractions();
         cancelOpenCanvasPeek();
         parallelEdgeGesture.cancel();
-        super.onConfigurationChanged(config);refreshWindowCrops();if(rotationController!=null)rotationController.onConfigurationChanged();if(backGesture!=null)backGesture.cancel();configureFullscreenWindow();layoutDirty=true;scene.requestLayout();
+        super.onConfigurationChanged(config);NfResolutionPanel.onHostConfigurationChanged(this);if(powerOverlay!=null){powerOverlay.refreshForConfiguration();powerOverlay.post(this::positionPowerOverlay);}refreshWindowCrops();if(rotationController!=null)rotationController.onConfigurationChanged();if(backGesture!=null)backGesture.cancel();configureFullscreenWindow();layoutDirty=true;scene.requestLayout();
     }
     private boolean stageChromeReady(){
         return StageReenterPolicy.isChromeReady(draft!=null,started,backdropHost!=null&&backdropHost.isSceneReady());
@@ -11289,6 +11853,16 @@ public final class StageActivity extends Activity {
         // split size so returning to a narrow pane also prepares it for typing.
         if(typingCanvas&&!w.explicitDensityChange&&paneWidth<scene.getWidth()*HyperImeLayout.MAX_INPUT_FRACTION)
             size=HyperImeLayout.prepareLandscape(size,nativeBounds.width(),nativeBounds.height(),displayDensity);
+        // NF 虚拟屏规格覆盖：全局默认 / 单应用局部分辨率。1P 为 1×1@1dpi 最小档，按普通档位显示。
+        NfVirtualDisplay.Config nfVd=NfVirtualDisplay.effective(this,w.component,w.userId,w.requestedOrientation);
+        w.nfAspectFit=nfVd!=null;
+        w.pose.setFitAspect(w.nfAspectFit);
+        if(nfVd!=null){
+            try{
+                size=CanvasSize.custom(Math.max(1,nfVd.w),Math.max(1,nfVd.h),Math.max(1,nfVd.dpi));
+                w.plannedBufferEdge=0;
+            }catch(IllegalArgumentException ignored){}
+        }
         w.explicitDensityChange=false;
         boolean ignoreChanged=w.display>=0&&w.ready&&w.bufferEdge==0
                 &&android.os.Build.VERSION.SDK_INT>=36&&w.openedIgnoreRestrictions!=w.plannedIgnoreRestrictions;
@@ -11313,7 +11887,7 @@ public final class StageActivity extends Activity {
             w.applyCanvasSize(size);
         }
         else if(w.ready&&(w.bufferEdge>0||deferFallback||prior!=null||hyper||ocSlot>=0||desktopMode()||(tile>=0||splitCommitting||freeformResizeCommitting)&&preserveDensity
-                ||size.portraitCompatibility!=previousPortrait||ignoreChanged)){
+                ||size.portraitCompatibility!=previousPortrait||ignoreChanged||nfVd!=null)){
             w.canvasRevision++;w.canvasCommits.clear();w.requestedCanvas=size;
             w.requestedPhonePaneBase=phoneBase;
             w.requestedImeAligned=imeAligned;
@@ -11760,11 +12334,18 @@ public final class StageActivity extends Activity {
                 }
                 if(!w.removed&&!w.closing&&w.display==display&&report!=null
                         &&report.containsKey("requestedOrientation")){
-                    w.requestedOrientation=report.getInt("requestedOrientation",
+                    int requested=report.getInt("requestedOrientation",
                             android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    w.requestedOrientation=requested;
+                    NfVirtualDisplay.learnAppOrientation(this,w.component,requested);
                     if(!paused&&!stopped&&w.portraitInputGeneration==inputGeneration&&w.id==slots.primary()){
                         miniProgramDisplay=AppOrientationPolicy.isMiniProgram(w.packageName,
                                 report.getString("component"))?display:-1;
+                    }
+                    NfVirtualDisplay.Config resolved=NfVirtualDisplay.effective(this,w.component,w.userId,requested);
+                    if(resolved!=null&&resolved.w!=resolved.h&&w.canvasWidth>0&&w.canvasHeight>0
+                            &&(resolved.w>resolved.h)!=(w.canvasWidth>w.canvasHeight)){
+                        refreshNfDisplayNow(w.component,w.userId);
                     }
                     syncAppRequestedOrientation();
                 }
@@ -12354,9 +12935,11 @@ public final class StageActivity extends Activity {
                 cancelStylePreview();
             }
             if(memoryDialog==dialog){memoryDialog=null;memoryRows=null;powerRows=null;}
+            if(powerOverlayMenuDialog==dialog)powerOverlayMenuDialog=null;
             if(!memoryPolicy().active())main.removeCallbacks(memoryTick);
             if(!powerMonitoringActive())main.removeCallbacks(powerTick);
             recoverAfterDialog();
+            if(nfReopenAfterDismiss==dialog){nfReopenAfterDismiss=null;main.post(this::reopenMemoryPanel);}
         });dialog.show();backGesture.watchDialog(dialog);focusPicker();updateDockHold();
     }
     private void manageWorkspaces(){manageWorkspaces(null,null,null);}
@@ -13967,7 +14550,13 @@ public final class StageActivity extends Activity {
         slots.freeform(current.id,true);for(int i=0;i<members.size();i++)slots.place(members.get(i).id,cascade?WindowPlacement.initial(i,members.size()):cn.paperfly.workbench.model.WindowArrangements.tile(i,members.size(),scene.getWidth()>scene.getHeight()));groupChanged();
     }
     private Drawable loadAppIcon(ActivityInfo info){
-        try{return info.loadIcon(getPackageManager());}
+        try{
+            if(info!=null){
+                Drawable custom=NfOverrides.icon(this,info.packageName,0);
+                if(custom!=null)return custom;
+            }
+            return info.loadIcon(getPackageManager());
+        }
         catch(RuntimeException unavailable){return null;}
     }
     private void flushPendingPackageChanges(){
@@ -14360,6 +14949,7 @@ public final class StageActivity extends Activity {
         touchGesturesEnabled=preferences.touchGesturesEnabled;
         screenOnMode=preferences.screenOnMode;
         powerOverlayEnabled=preferences.powerOverlay;
+        NfScreenStrategy.setPowerOverlayOn(this,powerOverlayEnabled);
         menuSlots=preferences.slots;
         notificationTargets=preferences.notificationTargets;
         boolean nowSideVisible=StageMenuCustomization.isSideSecondaryVisible(menuSlots.phoneSideAction,Build.VERSION.SDK_INT);

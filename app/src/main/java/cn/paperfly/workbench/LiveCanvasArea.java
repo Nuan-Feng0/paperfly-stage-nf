@@ -100,8 +100,8 @@ final class LiveCanvasArea {
         ActivityOptions.class.getMethod("setLaunchTaskDisplayArea", tokenType).invoke(options, token);
     }
     long resize(int width, int height, int density) throws Exception {
-        if (width < 320 || height < 320 || width > bufferEdge || height > bufferEdge
-                || density < 100 || density > 640) throw new IllegalArgumentException("画布尺寸无效");
+        if (width < 1 || height < 1 || width > bufferEdge || height > bufferEdge
+                || density < 1 || density > 1000) throw new IllegalArgumentException("画布尺寸无效");
         Object transaction = transactionType.getConstructor().newInstance();
         transactionType.getMethod("setBounds", tokenType, Rect.class)
                 .invoke(transaction, token, new Rect(0, 0, width, height));

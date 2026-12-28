@@ -6,6 +6,7 @@ final class CloneUserPolicy {
     static final int NO_PROFILE_GROUP_ID = -10000;
     static final String USER_TYPE_PROFILE_CLONE = "android.os.usertype.profile.CLONE";
 
+    private static final String USER_TYPE_FULL_SECONDARY = "android.os.usertype.full.SECONDARY";
     private static final String USER_TYPE_PROFILE_MANAGED = "android.os.usertype.profile.MANAGED";
     private static final String USER_TYPE_PROFILE_PRIVATE = "android.os.usertype.profile.PRIVATE";
     private static final String USER_TYPE_SAMSUNG_DUALAPP = "com.samsung.android.usertype.profile.DUALAPP";
@@ -42,6 +43,28 @@ final class CloneUserPolicy {
         if (profileGroupId >= 0 && profileGroupId != ownerUser && profileGroupId != userId) return false;
         if (isDisallowedUserType(userType)) return false;
 
+        if (USER_TYPE_PROFILE_CLONE.equals(userType)
+                || USER_TYPE_SAMSUNG_DUALAPP.equals(userType)
+                || USER_TYPE_VIVO_DOUBLEAPP.equals(userType)) {
+            return true;
+        }
+        // NF 版：系统本体主空间外、由本工具创建的自定义空间（full.SECONDARY）也当作分身空间显示。
+        // 真正的访客/受限/演示/托管资料仍被上面的 DISALLOWED_FLAGS 和 isDisallowedUserType 排除。
+        if (USER_TYPE_FULL_SECONDARY.equals(userType)) return true;
+        if ((flags & FLAG_CLONED_PROFILE) != 0) return true;
+        if ((flags & FLAG_XSPACE_PROFILE) != 0 && userId == OEM_DUAL_APP_USER_ID) return true;
+        if ((flags & FLAG_OEM_DUAL_APP) != 0
+                && (userId == SAMSUNG_DUAL_APP_USER_ID || userId == OEM_DUAL_APP_USER_ID)) {
+            return true;
+        }
+        return userId == OEM_DUAL_APP_USER_ID && isKnownCloneProfileName(name);
+    }
+
+    /** 明确的系统自带双开/分身用户；不包含普通 full.SECONDARY，避免把一般多用户误当分身空间。 */
+    static boolean isSystemCloneUser(int ownerUser, int userId, int flags, String userType, String name) {
+        if (userId <= 0 || userId == ownerUser) return false;
+        if ((flags & DISALLOWED_FLAGS) != 0) return false;
+        if (isDisallowedUserType(userType)) return false;
         if (USER_TYPE_PROFILE_CLONE.equals(userType)
                 || USER_TYPE_SAMSUNG_DUALAPP.equals(userType)
                 || USER_TYPE_VIVO_DOUBLEAPP.equals(userType)) {

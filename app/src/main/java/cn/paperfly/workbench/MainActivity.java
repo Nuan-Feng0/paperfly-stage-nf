@@ -351,7 +351,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onWindowFocusChanged(boolean focused){
         super.onWindowFocusChanged(focused);
-        if(focused){continueGestureEntry();showUpdateIfHome();}
+        if(focused){NfResolutionPanel.onHostResume(this);continueGestureEntry();showUpdateIfHome();}
     }
     private void continueGestureEntry(){
         if(!gestureAwaitingFocus||resolvingGesture||!active||isFinishing()||isDestroyed()||!hasWindowFocus())return;
@@ -399,6 +399,7 @@ public final class MainActivity extends Activity {
         shizukuActivation.addListener(shizukuChanged);
         armAutoEntryFallback();active=true;launching=false;recentLoading=false;routingStage=gestureAwaitingFocus;workspaceLoaded=false;updateEnter();if(controller!=null)controller.refresh();reloadLibrary();
     }
+    @Override protected void onResume(){super.onResume();NfResolutionPanel.onHostResume(this);}
     private void reloadLibrary(){
         int generation=++loadGeneration;
         WorkspacePersistence.get(this).library(loaded->showLibrary(generation,loaded),
@@ -497,6 +498,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onConfigurationChanged(Configuration config){
         super.onConfigurationChanged(config);
+        NfResolutionPanel.onHostConfigurationChanged(this);
         syncAppearance();
         if(entryTagline!=null)fitEntryTagline();
         if(home!=null)home.configurationChanged();
@@ -537,6 +539,8 @@ public final class MainActivity extends Activity {
                 ()->startActivity(new Intent(this,WirelessActivationActivity.class)
                         .putExtra(WirelessActivationActivity.EXTRA_USB_GUIDE,true)));
         String updateSource=UpdateClient.usesPublicSources()?"从码云或 GitHub 检查并安装新版本":"从 NAS 检查并安装新版本";
+        dialog.settingsRow(serviceGroup,WorkbenchIcon.Kind.SHORTCUT,"N: NF设置",
+                "LSPosed / Xposed 模块连接状态、Escrcpy 键盘、三导航栏常驻、横竖屏无障碍优化",null,false,true,true,true,()->NfSettingsPanel.show(this));
         dialog.settingsRow(serviceGroup,WorkbenchIcon.Kind.NEXT,"软件更新",updateSource,
                 UpdateReminder.available()?"有新版本":BuildConfig.VERSION_NAME,UpdateReminder.available(),true,false,true,()->startActivity(new Intent(this,SoftwareUpdateActivity.class)));
 
