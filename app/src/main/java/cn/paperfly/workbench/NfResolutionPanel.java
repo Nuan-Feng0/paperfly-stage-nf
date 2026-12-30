@@ -67,6 +67,10 @@ final class NfResolutionPanel {
     private final TextView curState, tvMin;
     private TextView policyState, policyDesc;
     private PolicyChoices policyChoices;
+    private LinearLayout resCard, permanentCard;
+    private ImageView resChevron;
+    private TextView permanentTitle, permanentDetail;
+    private Button permanentButton;
     private final EditText fpsGlobalInput;
     private final EditText fpsForegroundInput;
     private final TextView fpsError;
@@ -89,7 +93,7 @@ final class NfResolutionPanel {
     private int maxDpi = 1000;
     private double ratio;
     private int physW, physH, physDpi, physShort, physLong;
-    private boolean dpiAuto = true, filled, applying, checking;
+    private boolean dpiAuto = true, filled, applying, checking, probing;
     private int syncDepth;
     private boolean resOpen;
     private String resStateText = "读取中…";
@@ -119,8 +123,9 @@ final class NfResolutionPanel {
         panelRef = new java.lang.ref.WeakReference<>(panel);
         panelHost = new java.lang.ref.WeakReference<>(activity);
         panel.dialog.show();
+        // 只读缓存下限；绝不在打开面板时跑 wm 探测（旧版自动探测会在 K90 Max 触发 200×200 覆盖且无法恢复）
+        panel.applyMin(NfResolution.cachedMin(activity.getApplicationContext()));
         panel.loadState();
-        panel.probeLowest(false);
     }
 
     /** 应用外复用同一套「屏幕策略」完整面板（系统悬浮窗形式），由服务决定挂到菜单队列。 */
@@ -150,17 +155,18 @@ final class NfResolutionPanel {
         } else {
             panel.dialog.show();
         }
+        panel.applyMin(NfResolution.cachedMin(context.getApplicationContext()));
         panel.loadState();
-        panel.probeLowest(false);
     }
 
 private NfResolutionPanel(Context context, boolean overlay) {
         this.context = context;
         this.activity = context instanceof Activity ? (Activity) context : null;
         this.overlay = overlay || this.activity == null;
+        String initSubtitle = NfResolution.isPermanentEnabled(context) ? "已永久生效" : "仅本次开机生效";
         dialog = this.overlay
-                ? WorkbenchDialog.overlay(context, "屏幕策略", "系统级 · 修改后立即生效", WIDTH)
-                : new WorkbenchDialog(this.activity, "屏幕策略", "系统级 · 修改后立即生效", WIDTH);
+                ? WorkbenchDialog.overlay(context, "屏幕策略", initSubtitle, WIDTH)
+                : new WorkbenchDialog(this.activity, "屏幕策略", initSubtitle, WIDTH);
         LinearLayout body = dialog.body;
         final SharedPreferences prefs = context.getSharedPreferences(NfRoot.PREFS, 0);
 
@@ -284,6 +290,7 @@ private NfResolutionPanel(Context context, boolean overlay) {
         curState.setSingleLine(true);
         curState.setEllipsize(TextUtils.TruncateAt.END);
         final ImageView resChevron = WorkbenchUi.icon(context, WorkbenchIcon.Kind.NEXT, WorkbenchUi.MUTED);
+        this.resChevron = resChevron;
         resChevron.setRotation(90f);
         LinearLayout resHead = new LinearLayout(context);
         resHead.setGravity(Gravity.CENTER_VERTICAL);
@@ -309,9 +316,11 @@ private NfResolutionPanel(Context context, boolean overlay) {
         resChLp.leftMargin = dp(8);
         resHead.addView(resChevron, resChLp);
         resDrawer.addView(resHead, new LinearLayout.LayoutParams(-1, -2));
-        final LinearLayout resCard = WorkbenchUi.column(context);
+        resCard = WorkbenchUi.column(context);
         resCard.setPadding(dp(10), 0, dp(10), dp(10));
-        resCard.setVisibility(View.GONE);
+        resOpen = NfResolution.isPermanentEnabled(context) || NfResolution.isRetainedSession(context);
+        resCard.setVisibility(resOpen ? View.VISIBLE : View.GONE);
+        resChevron.setRotation(resOpen ? 270f : 90f);
         resDrawer.addView(resCard, new LinearLayout.LayoutParams(-1, -2));
         resHead.setOnClickListener(v -> {
             resOpen = !resOpen;
@@ -340,17 +349,14 @@ private NfResolutionPanel(Context context, boolean overlay) {
         hintLineLp.setMargins(dp(4), dp(5), dp(4), 0);
         resCard.addView(hintLine, hintLineLp);
 
-        String hPre = "降低分辨率可减少功耗；错误设置会";
-        String hRed = "导致触控问题";
-        String hMid = "，建议开启 USB 调试，";
-        String hRed2 = "30s 未应用自动恢复";
-        String hTail = "。";
-        SpannableStringBuilder hintText = new SpannableStringBuilder(hPre + hRed + hMid + hRed2 + hTail);
-        hintText.setSpan(new ForegroundColorSpan(0xffff453a), hPre.length(), hPre.length() + hRed.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        int r2 = hPre.length() + hRed.length() + hMid.length();
-        hintText.setSpan(new ForegroundColorSpan(0xffff453a), r2, r2 + hRed2.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        String h1 = "降低分辨率可省电，设置不当可能影响触控";
+        String h2 = "30 秒未确认自动恢复；确认后 10 分钟内，音量加/减、电源键或息屏都会恢复默认";
+        SpannableStringBuilder hintText = new SpannableStringBuilder(h1 + "\n" + h2);
+        int warnAt = h1.indexOf("设置不当可能影响触控");
+        if (warnAt >= 0) {
+            hintText.setSpan(new ForegroundColorSpan(0xffff453a), warnAt,
+                    warnAt + "设置不当可能影响触控".length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
         TextView hint = new TextView(context);
         hint.setText(hintText);
         hint.setTextSize(10);
@@ -438,6 +444,26 @@ private NfResolutionPanel(Context context, boolean overlay) {
         btnReset.setOnClickListener(v -> resetDefault());
         btnApply.setOnClickListener(v -> confirmAndApply());
         resCard.addView(actionRow, actionRowLp);
+
+        // 永久生效入口：默认隐藏，只有已应用并点击「保留」后才显示
+        permanentCard = WorkbenchUi.column(context);
+        permanentCard.setBackground(WorkbenchUi.field(context, 10));
+        permanentCard.setPadding(dp(9), dp(7), dp(9), dp(7));
+        permanentTitle = WorkbenchUi.text(context, "", 11, WorkbenchUi.INK);
+        permanentTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        permanentDetail = WorkbenchUi.text(context, "", 10, WorkbenchUi.MUTED);
+        permanentDetail.setPadding(0, dp(2), 0, 0);
+        permanentDetail.setLineSpacing(dp(2), 1f);
+        permanentButton = smallButton("设为永久生效", true);
+        permanentButton.setOnClickListener(v -> onPermanentButton());
+        permanentCard.addView(permanentTitle, new LinearLayout.LayoutParams(-1, -2));
+        permanentCard.addView(permanentDetail, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams permBtnLp = new LinearLayout.LayoutParams(-1, dp(34));
+        permBtnLp.topMargin = dp(6);
+        permanentCard.addView(permanentButton, permBtnLp);
+        LinearLayout.LayoutParams permLp = new LinearLayout.LayoutParams(-1, -2);
+        permLp.topMargin = dp(6);
+        resCard.addView(permanentCard, permLp);
 
         View split = new View(context);
         split.setBackgroundColor(0x14ffffff);
@@ -652,6 +678,7 @@ private NfResolutionPanel(Context context, boolean overlay) {
 
         render();
         renderMin();
+        refreshPermanentUi();
     }
 
     private void addResField(LinearLayout parent, String label, EditText input, int leftMargin) {
@@ -1114,13 +1141,35 @@ private NfResolutionPanel(Context context, boolean overlay) {
     }
 
     private void probeLowest(boolean force) {
+        if (!force) {
+            // 打开面板只回填缓存，不再自动探测
+            applyMin(NfResolution.cachedMin(context.getApplicationContext()));
+            return;
+        }
+        if (probing || applying || checking) {
+            toast("正在安全探测，请稍候");
+            return;
+        }
+        probing = true;
+        toast("正在安全探测下限（会自动恢复）");
         new Thread(() -> {
-            final NfResolution.Min m = NfResolution.probe(context, force);
+            final NfResolution.Min m = NfResolution.probe(context.getApplicationContext(), true);
             MAIN.post(() -> {
+                probing = false;
                 if (!alive()) return;
                 applyMin(m);
-                if (force) toast(m.side > 0 ? ("本机下限：" + m.side + " · dpi≥" + m.dpi)
-                        : "探测失败（需要先激活 Root 或 ADB）");
+                if (m == null) {
+                    toast("探测失败");
+                } else if ("noguard".equals(m.src)) {
+                    toast("安全守护启动失败，未执行探测");
+                } else if ("busy".equals(m.src)) {
+                    toast("另一项分辨率操作进行中");
+                } else if ("restorefail".equals(m.src)) {
+                    toast("探测后恢复失败，已重置为默认分辨率");
+                } else {
+                    toast(m.side > 0 ? ("本机下限：" + m.side + " · dpi≥" + m.dpi)
+                            : "探测失败（需要先激活 Root 或 ADB）");
+                }
             });
         }, "nf-res-probe").start();
     }
@@ -1283,6 +1332,104 @@ private NfResolutionPanel(Context context, boolean overlay) {
         }
 
         }
+
+    // ---------- 永久生效入口 ----------
+
+    /** 供 NfApp / 广播在状态变化后刷新当前打开的面板。 */
+    static void refreshPermanentState() {
+        MAIN.post(() -> {
+            NfResolutionPanel p = panelRef == null ? null : panelRef.get();
+            if (p == null) return;
+            try {
+                if (p.dialog != null && p.dialog.isShowing()) p.refreshPermanentUi();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void refreshPermanentUi() {
+        if (permanentCard == null || permanentButton == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(NfRoot.PREFS, 0);
+        boolean perm = NfResolution.isPermanentEnabled(context);
+        boolean retained = NfResolution.isRetainedSession(context);
+        if (dialog != null) dialog.setSubtitle(perm ? "已永久生效" : "仅本次开机生效");
+        if (perm) {
+            String size = prefs.getString("res_perm_size", "");
+            String dpi = prefs.getString("res_perm_dpi", "");
+            permanentCard.setVisibility(View.VISIBLE);
+            permanentTitle.setText("已永久生效");
+            permanentDetail.setText(NfResolution.specText(size, dpi) + " · 每次开机自动应用");
+            permanentButton.setText("取消永久生效");
+            permanentButton.setTextColor(WorkbenchUi.INK);
+            permanentButton.setBackground(WorkbenchUi.touchBorder(
+                    context, WorkbenchUi.TILE, WorkbenchUi.LINE, 10));
+        } else if (retained) {
+            String size = prefs.getString("res_active_size", "");
+            String dpi = prefs.getString("res_active_dpi", "");
+            permanentCard.setVisibility(View.VISIBLE);
+            permanentTitle.setText("已保留 · 仅本次开机生效");
+            permanentDetail.setText(NfResolution.specText(size, dpi)
+                    + "\n保护中 · 音量加/减或电源键可恢复");
+            permanentButton.setText("设为永久生效");
+            permanentButton.setTextColor(WorkbenchUi.ON_ACCENT);
+            permanentButton.setBackground(WorkbenchUi.touchBorder(
+                    context, WorkbenchUi.ACCENT, WorkbenchUi.ACCENT, 10));
+        } else {
+            permanentCard.setVisibility(View.GONE);
+        }
+        if ((perm || retained) && !resOpen && resCard != null) {
+            resOpen = true;
+            resCard.setVisibility(View.VISIBLE);
+            if (resChevron != null) resChevron.setRotation(270f);
+            refreshResSummary();
+        }
+    }
+
+    private WorkbenchDialog newPanelDialog(String title, String subtitle) {
+        return overlay
+                ? WorkbenchDialog.overlay(context, title, subtitle, WIDTH)
+                : new WorkbenchDialog(activity, title, subtitle, WIDTH);
+    }
+
+    private void onPermanentButton() {
+        if (applying || checking) return;
+        if (NfResolution.isPermanentEnabled(context)) {
+            confirmCancelPermanent();
+        } else if (NfResolution.isRetainedSession(context)) {
+            confirmSetPermanent();
+        } else {
+            refreshPermanentUi();
+        }
+    }
+
+    private void confirmSetPermanent() {
+        SharedPreferences prefs = context.getSharedPreferences(NfRoot.PREFS, 0);
+        String size = prefs.getString("res_active_size", "");
+        String dpi = prefs.getString("res_active_dpi", "");
+        String spec = NfResolution.specText(size, dpi);
+        WorkbenchDialog d = newPanelDialog("设为永久生效？", "每次开机将自动应用 " + spec + "。");
+        TextView body = WorkbenchUi.text(context, "开机应用失败会自动恢复默认并关闭永久生效。",
+                13, WorkbenchUi.MUTED);
+        body.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(dp(8), dp(4), dp(8), dp(10));
+        d.body.addView(body, lp);
+        d.action("取消", false, d::dismiss);
+        d.action("确认永久生效", true, () -> {
+            d.dismiss();
+            NfApp.setPermanent(context.getApplicationContext());
+        });
+        d.show();
+    }
+
+    private void confirmCancelPermanent() {
+        WorkbenchDialog d = newPanelDialog("取消永久生效？", "下次开机恢复默认，本次仍保留当前分辨率。");
+        d.action("取消", false, d::dismiss);
+        d.action("确认取消", true, () -> {
+            d.dismiss();
+            NfApp.cancelPermanent(context.getApplicationContext());
+        });
+        d.show();
+    }
 
     // ---------- 应用 / 恢复默认 ----------
 
@@ -1629,13 +1776,13 @@ private NfResolutionPanel(Context context, boolean overlay) {
                 ? "设备默认" : (dpi + " dpi");
         WorkbenchDialog d = overlay
                 ? WorkbenchDialog.overlay(context, "已应用，请确认",
-                        "已应用 " + sizeTxt + " / " + dpiTxt + "，确认后重启仍生效", WIDTH)
+                        sizeTxt + " / " + dpiTxt + " · 仅本次开机生效", WIDTH)
                 : new WorkbenchDialog(host, "已应用，请确认",
-                        "已应用 " + sizeTxt + " / " + dpiTxt + "，确认后重启仍生效", WIDTH);
+                        sizeTxt + " / " + dpiTxt + " · 仅本次开机生效", WIDTH);
         d.setCanceledOnTouchOutside(false);
         TextView cd = new TextView(context);
-        cd.setText("30 秒内不确认将自动恢复默认");
-        cd.setTextSize(16);
+        cd.setText("30 秒未确认将自动恢复\n保留后 10 分钟内，按音量加/减、电源键或息屏都会恢复默认");
+        cd.setTextSize(14);
         cd.setTextColor(WorkbenchUi.MUTED);
         cd.setGravity(Gravity.CENTER);
         cd.setIncludeFontPadding(false);
@@ -1650,7 +1797,6 @@ private NfResolutionPanel(Context context, boolean overlay) {
         d.action("保留", true, () -> {
             d.dismiss();
             NfApp.confirm(app);
-            MAIN.post(() -> Toast.makeText(app, "已保留：重启后仍然生效", Toast.LENGTH_SHORT).show());
         });
         d.setOnDismissListener(x -> {
             if (pendingDialog != null && pendingDialog.get() == d) pendingDialog = null;

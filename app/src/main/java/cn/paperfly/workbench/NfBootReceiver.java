@@ -12,6 +12,11 @@ public class NfBootReceiver extends BroadcastReceiver {
         final Context app = context.getApplicationContext();
         new Thread(() -> {
             try {
+                // 分辨率仅本次开机生效：开机先把旧会话/旧持久配置/早启标记清回默认
+                NfResolution.onBootCompleted(app);
+            } catch (Throwable ignored) {
+            }
+            try {
                 NfScreenStrategy.reapplyBoot(app);
             } catch (Throwable ignored) {
             }

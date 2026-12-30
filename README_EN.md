@@ -8,7 +8,7 @@ All original modes and entries are kept; the NF edition adds frame-rate limiting
 <p>
   <img src="https://img.shields.io/badge/Android-10%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 10+" />
   <img src="https://img.shields.io/badge/package-cn.paperfly.workbench.nf-2563eb?style=flat-square" alt="Independent package" />
-  <img src="https://img.shields.io/badge/version-2.1.0--nf78-1b2029?style=flat-square" alt="2.1.0-nf78" />
+  <img src="https://img.shields.io/badge/version-2.1.0--nf80-1b2029?style=flat-square" alt="2.1.0-nf80" />
   <a href="https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest"><img src="https://img.shields.io/github/v/release/Nuan-Feng0/paperfly-stage-nf?style=flat-square&label=latest&color=1b2029" alt="Latest release" /></a>
 </p>
 
@@ -20,7 +20,7 @@ All original modes and entries are kept; the NF edition adds frame-rate limiting
 
 This is the **NF edition** of PaperFly Workbench. It uses its own package name `cn.paperfly.workbench.nf`, so it can coexist with the official app without touching its data. All original modes, floating capsules, cross-window drag, external display support and official entries are preserved. NF additions live under the original "Memory & Power" and "Help & Settings" panels and are prefixed with `N:`.
 
-- **Base**: official v2.1.0 (`2.1.0-nf78` is the 78th NF build)
+- **Base**: official v2.1.0 (`2.1.0-nf80` is the 80th NF build)
 - **System-level tweaks**: frame limit, power saving, resolution/orientation, keep-alive and cloning require Root (`su`)
 - **Permissions**: forced orientation and accessibility orientation optimization require the accessibility service; the outside overlay requires overlay permission
 
@@ -79,7 +79,7 @@ Persistent overlay, outside-app overlay and overlay height control.
 
 ### 7. Auto keep
 
-Boot keep-alive for floating hub, resolution & orientation, screen-off mode, frame limit and power saving.
+Boot keep-alive for floating hub, screen orientation, screen-off mode, frame limit and power saving (system resolution is current-boot only).
 
 <img src="docs/showcase/nf/07-auto-keep.png" width="300" alt="N: Auto Keep panel">
 
@@ -122,16 +122,17 @@ Open "Memory & Power → N: Screen Strategy" for frame-rate caps and screen-off 
 Available from "Help & Settings" or the Memory & Power panel. After boot, a low-frequency daemon restores states overwritten by the system or other apps. Five independent toggles:
 
 - Keep floating hub
-- Keep resolution & orientation
+- Auto-keep screen orientation (resolution applies to the current boot only by default and can be made permanent separately after retaining)
 - Keep screen-off/hang mode
 - Keep frame-rate limit
 - Keep power-saving mode
 
 ### Resolution, orientation & display
 
-- **Resolution manager**: 144P / 240P / 320P / 480P / 720P presets and custom width/height/DPI, auto aspect ratio and reset; "Resolution & screen orientation" is a collapsed-by-default drawer that shows only the current resolution/DPI summary and expands to the presets, custom fields, reset/apply and orientation controls
-- **10-second confirm & rollback**: after applying resolution/DPI, confirm within 10 seconds or it rolls back automatically to avoid an unusable black screen
-- **Failure rollback & volume-key rescue**: recovers if root activation fails; press Volume Down 5 times to restore the default resolution and DPI
+- **Resolution manager**: collapsed-by-default drawer showing the current resolution/DPI summary; expand for presets, custom width/height/DPI, reset/apply and orientation controls. Opening the panel never runs an automatic 144×144 probe; "Probe minimum" is manual and guarded
+- **Current boot by default, optional permanent mode**: system resolution / DPI changes are not persisted across reboot by default. Only after applying and tapping "Keep" does the resolution drawer show "Make permanent"; after a second confirmation, each boot starts by restoring the safe default through the early-boot script, then the app reapplies the retained spec and verifies it by read-back. Any failure restores the default and disables permanent mode. Within the first 10 seconds after boot in permanent mode, one Volume Down press cancels permanent mode and restores the default
+- **30-second confirm & 10-minute guard window**: without confirmation the resolution is restored after 30 seconds; after confirming, one Volume Up / Volume Down / Power press or screen-off within 10 minutes restores the default and clears the session (not applied automatically in permanent mode)
+- **Independent root guard**: a root guard must be running before any `wm` change; app kill / crash, probe failure or guard-start failure restores and verifies the default. A single Volume Down press triggers recovery during the guard window
 - **Global virtual-display defaults**: inside "Memory & Power → N: Screen Strategy", a collapsed-by-default drawer provides global virtual-display specs: recommended 16:9, auto / landscape aspect toggles and custom width/height/DPI like the physical screen panel; presets are 2K / 1.5K / 1080P / 720P / 480P / 360P / 240P / 144P / 90P / 72P / 54P / 1P. 1P is the verified minimum virtual display (1×1 @1dpi) and is shown like any other preset (a single rendered pixel scaled up to the card, essentially a solid color block and unsuitable for interaction). "Auto (reset default)" restores the original adaptive sizing; legacy `0P` preferences migrate to 1P automatically. Orientation adds "Auto direction": it follows the app's runtime / manifest orientation first, falls back to the workbench orientation, automatically switches landscape apps (such as Survivalcraft) or landscape workbenches to a landscape spec (144P becomes 256×144 in landscape), and remembers the learned orientation per app; unchecking auto re-enables the manual "Landscape aspect" toggle
 - **Per-app virtual display & display settings**: the app secondary-menu entry and the merged sidebar radial "Display settings" button open the same local panel. At the top it shows the app's current virtual-display ID (`#N (running)`, or `Not open · —`) and a read-only, tap-to-copy full scrcpy command `scrcpy.exe --display-id=N` (the display ID is assigned at runtime and changes after the app reopens or the display is recreated). It overrides virtual-display resolution for this app only and unifies virtual-display border and top-left text settings (border color / width, text content / color / size). Both drawers ("Virtual display resolution" and "Virtual display border & text") are collapsed by default; "Reset default settings" at the bottom resets name, icon, border, text and per-app resolution at once. Everything is stored per app + user space, and unset fields follow global values. The local resolution drawer also provides "Auto direction" (on by default; landscape apps automatically use a landscape spec) and a manual "Landscape aspect" toggle
 - **Forced orientation**: System default / Force landscape / Force portrait, with "forced orientation accessibility optimization" for apps that lock their own orientation
@@ -167,7 +168,7 @@ Available from "Help & Settings" or the Memory & Power panel. After boot, a low-
 > [!WARNING]
 > The package name is `cn.paperfly.workbench.nf`. It coexists with the official app and does not overwrite official data. Install the NF APK; do not mix it with an official update.
 
-1. **Download & install**: get `纸飞工作台-NF版-*.apk` from [GitHub Releases](https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest) (current `2.1.0-nf78`, versionCode `2078`).
+1. **Download & install**: get `纸飞工作台-NF版-*.apk` from [GitHub Releases](https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest) (current `2.1.0-nf80`, versionCode `2080`).
 2. **Activate the service**: follow the on-screen wireless-debugging pairing; Android 10 can use USB or Shizuku. Root activation supports Android 11+ under the primary user.
 3. **Start using**: after activation, add apps as in the original app; NF entries are under "Memory & Power" and "Help & Settings → N: NF Settings".
 
@@ -177,7 +178,7 @@ Available from "Help & Settings" or the Memory & Power panel. After boot, a low-
 - **Will it conflict with the official app?** No. Package name and storage are separate; the official app and its data remain untouched.
 - **Some toggles do nothing?** Frame limit, power saving, resolution, auto-keep, clone management and the Escrcpy fix require Root; accessibility orientation optimization requires the accessibility service; the outside overlay requires overlay permission; creating another clone space after the primary one requires the LSPosed / Xposed NF Workbench extension Hook.
 - **Virtual-display resolution not applying?** Per-app local settings override global defaults; unset apps follow "Global virtual-display defaults". The 1P preset is a 1×1 @1dpi minimal virtual display shown like any other preset (one pixel scaled up, essentially a solid color block); use "Auto (reset default)" in either panel to restore.
-- **Broke the resolution?** Wait 10 seconds for automatic rollback, or press Volume Down 5 times to restore the default resolution and DPI.
+- **Broke the resolution?** It auto-restores after 30 seconds without confirmation; after confirming, one Volume Up / Volume Down / Power press or screen-off within 10 minutes also restores the default, as do app kill or device reboot. In permanent mode, one Volume Down press within the first 10 seconds after boot cancels permanent mode and restores the default.
 
 </details>
 

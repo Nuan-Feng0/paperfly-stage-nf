@@ -3,14 +3,27 @@ package cn.paperfly.workbench;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * 系统分辨率 / DPI 读写（逻辑沿用 NF 双开挂机的 Screen.java）：
  * 物理值、当前覆盖值、快照回滚、本机下限探测。
+ *
+ * 约束：所有 wm 操作必须串行；进入面板只读缓存，绝不自动探测；
+ * 任何改 wm 的操作前必须先有 {@link NfResolutionGuard} 守护。
  */
 final class NfResolution {
+    static final Object OP_LOCK = new Object();
+    private static final AtomicBoolean PROBING = new AtomicBoolean(false);
+    private static final Object LOG_LOCK = new Object();
     static final int MAX_SIDE = 4096;
     static final int MIN_SIDE_GUARD = 64;
     static final float BASE_DP = 393f;
@@ -151,60 +164,293 @@ final class NfResolution {
 
     /**
      * 探测本机最低短边：设 144×144 读回被夹上去的值，再还原快照。
-     * 只动 wm size，不动 density（与 NF 一致，避免低 DPI 把桌面打崩）。
+     * 仅允许用户手动触发；必须先在独立 root 守护就绪后才改 wm，全程串行，
+     * 快照写回后回读校验，失败则强制回默认，绝不在面板打开时自动调用。
      */
     static Min probe(Context c, boolean force) {
         if (!force && minCached(c)) return cachedMin(c);
         Min m = new Min();
-        State before = read();
-        if (!before.ok) {
-            m.src = "nobackend";
-            m.dpiSrc = "rule";
-            return m;
-        }
-        String snap = snapshot(before);
-        try {
-            apply(PROBE_SIZE + "x" + PROBE_SIZE, "");
-            try { Thread.sleep(400L); } catch (Throwable ignored) {}
-            State s = read();
-            if (s.ok && s.sizeForced) {
-                int side = Math.min(s.w, s.h);
-                if (side > PROBE_SIZE) { m.side = side; m.src = "system"; }
-                else { m.side = PROBE_SIZE; m.src = "none"; }
-            }
-        } catch (Throwable ignored) {
-        }
-        if (snap.length() > 0) restore(snap);
         m.dpi = 24;
         m.dpiSrc = "rule";
-        if (m.side > 0) {
-            c.getSharedPreferences(NfRoot.PREFS, 0).edit()
-                    .putInt("min_side", m.side).putString("min_side_src", m.src)
-                    .putInt("min_dpi", m.dpi).apply();
+        if (c == null) { m.src = "nobackend"; return m; }
+        if (!PROBING.compareAndSet(false, true)) {
+            m.src = "busy";
+            return m;
         }
-        return m;
+        synchronized (OP_LOCK) {
+            try {
+                if (!force && minCached(c)) return cachedMin(c);
+                State before = read();
+                if (!before.ok) {
+                    m.src = "nobackend";
+                    log(c, "probe-abort nobackend");
+                    return m;
+                }
+                String snap = snapshot(before);
+                // 探测窗口 30 秒：即使 App 中途死掉/黑屏，守护也会恢复默认
+                boolean guardOk = NfResolutionGuard.start(c,
+                        System.currentTimeMillis() + 15_000L, 30);
+                if (!guardOk) {
+                    m.src = "noguard";
+                    log(c, "probe-abort guard-start-failed snap=" + snap);
+                    return m;
+                }
+                boolean restored = false;
+                try {
+                    log(c, "probe-start snap=" + snap);
+                    apply(PROBE_SIZE + "x" + PROBE_SIZE, "");
+                    try { Thread.sleep(450L); } catch (Throwable ignored) {}
+                    State s = read();
+                    if (s.ok && s.sizeForced) {
+                        int side = Math.min(s.w, s.h);
+                        if (side > PROBE_SIZE) { m.side = side; m.src = "system"; }
+                        else { m.side = PROBE_SIZE; m.src = "none"; }
+                    }
+                } catch (Throwable t) {
+                    log(c, "probe-exception " + t);
+                } finally {
+                    restored = restoreAndVerifyLocked(snap);
+                    if (!restored) {
+                        log(c, "probe-restore-failed snap=" + snap + " -> force default");
+                        resetDefaultAndVerifyLocked(c, "probe-restore-failed");
+                        m.side = 0;
+                        m.src = "restorefail";
+                    }
+                    NfResolutionGuard.stop(c, true);
+                }
+                if (restored && m.side > 0) {
+                    SharedPreferences p = c.getSharedPreferences(NfRoot.PREFS, 0);
+                    p.edit().putInt("min_side", m.side).putString("min_side_src", m.src)
+                            .putInt("min_dpi", m.dpi).apply();
+                }
+                log(c, "probe-done side=" + m.side + " src=" + m.src + " restored=" + restored);
+                return m;
+            } finally {
+                PROBING.set(false);
+            }
+        }
     }
 
-    // ---------- 开机重下发 / 自动保持 ----------
+    /** 回滚到快照并回读校验；最多尝试 3 次。 */
+    private static boolean restoreAndVerifyLocked(String snap) {
+        if (snap == null || snap.isEmpty()) return false;
+        for (int i = 0; i < 3; i++) {
+            restore(snap);
+            try { Thread.sleep(700L); } catch (Throwable ignored) {}
+            State s = read();
+            if (s.ok && snap.equals(snapshot(s))) return true;
+        }
+        return false;
+    }
 
-    /** 检查已保存的分辨率/DPI 是否仍然生效，不一致就重新下发（待确认的 30 秒窗口内跳过）。 */
-    static boolean ensureApplied(Context c) {
+    /** 强制回默认并回读校验；最多尝试 3 次。 */
+    static boolean resetDefaultAndVerify(Context c, String reason) {
+        synchronized (OP_LOCK) {
+            return resetDefaultAndVerifyLocked(c, reason);
+        }
+    }
+
+    private static boolean resetDefaultAndVerifyLocked(Context c, String reason) {
+        log(c, "reset-default-start reason=" + reason);
+        for (int i = 0; i < 3; i++) {
+            String err = apply("", "");
+            try { Thread.sleep(800L); } catch (Throwable ignored) {}
+            State s = read();
+            if (s.ok && !s.sizeForced && !s.dpiForced) {
+                log(c, "reset-default-ok reason=" + reason + " attempt=" + (i + 1));
+                return true;
+            }
+            log(c, "reset-default-retry reason=" + reason + " attempt=" + (i + 1)
+                    + " err=" + err.replace('\n', ' '));
+        }
+        log(c, "reset-default-failed reason=" + reason);
+        return false;
+    }
+
+    // ---------- 会话 / 永久生效状态 ----------
+
+    static boolean isPermanentEnabled(Context c) {
+        if (c == null) return false;
         SharedPreferences p = c.getSharedPreferences(NfRoot.PREFS, 0);
-        if (p.getLong("pending_until", 0L) > 0L) return false;
-        String size = p.getString("res_size", "");
-        String dpi = p.getString("res_dpi", "");
-        if (size.isEmpty() && dpi.isEmpty()) return false;
-        State s = read();
-        if (!s.ok) return false;
-        boolean need = false;
-        if (!size.isEmpty() && (!s.sizeForced || !(s.w + "x" + s.h).equals(size))) need = true;
-        if (!dpi.isEmpty() && (!s.dpiForced || !String.valueOf(s.dpi).equals(dpi))) need = true;
-        if (!need) return false;
-        apply(size, dpi);
+        return p.getBoolean("res_perm_enabled", false)
+                && (!p.getString("res_perm_size", "").isEmpty()
+                || !p.getString("res_perm_dpi", "").isEmpty());
+    }
+
+    /** 已应用并点击过保留的本次开机会话（永久生效入口只有此时才允许出现）。 */
+    static boolean isRetainedSession(Context c) {
+        if (c == null) return false;
+        SharedPreferences p = c.getSharedPreferences(NfRoot.PREFS, 0);
+        return p.getBoolean("res_session_active", false)
+                && p.getLong("res_session_until", 0L) > 0L
+                && (!p.getString("res_active_size", "").isEmpty()
+                || !p.getString("res_active_dpi", "").isEmpty());
+    }
+
+    static String specText(String size, String dpi) {
+        String s = size == null ? "" : size.trim();
+        String d = dpi == null ? "" : dpi.trim();
+        if (s.isEmpty()) {
+            return (d.isEmpty() ? "设备默认" : d + " dpi");
+        }
+        String sizeTxt = s.replace("x", "×");
+        return sizeTxt + " / " + (d.isEmpty() || "0".equals(d) || "default".equals(d) ? "设备默认" : d + " dpi");
+    }
+
+    /** 旧版遗留的持久分辨率/待确认/会话字段，决定启动或开机时是否需要强制复位。 */
+    static boolean hasResolutionSession(Context c) {
+        if (c == null) return false;
+        SharedPreferences p = c.getSharedPreferences(NfRoot.PREFS, 0);
+        return p.getBoolean("res_session_active", false)
+                || !p.getString("res_size", "").isEmpty()
+                || !p.getString("res_dpi", "").isEmpty()
+                || p.getLong("pending_until", 0L) > 0L
+                || p.contains("prev_wm");
+    }
+
+    static String bootId() {
+        String out = NfRoot.exec("cat /proc/sys/kernel/random/boot_id 2>/dev/null");
+        if (out == null || out.startsWith("ERR")) return "";
+        return out.trim();
+    }
+
+    /**
+     * 开机完成后兜底：
+     * - 普通会话/旧配置：强制复位并清状态；
+     * - 永久生效：早启脚本先复位到安全默认（DONE 文件按 boot_id 确认），再下发已保留的永久规格并回读校验，
+     *   任一步失败都恢复默认并关闭永久生效。
+     */
+    static void onBootCompleted(Context c) {
+        if (c == null) return;
+        boolean marker = NfResolutionGuard.resetOnBootFiles();
+        if (!isPermanentEnabled(c)) {
+            boolean dirty = marker || hasResolutionSession(c);
+            NfResolutionGuard.clearPermanentMarker(c);
+            if (!dirty) {
+                log(c, "boot-clean skip (no session)");
+                return;
+            }
+            resetDefaultAndVerify(c, marker ? "boot-marker" : "boot-legacy");
+            NfResolutionGuard.stop(c, true);
+            clearResolutionPrefs(c);
+            log(c, "boot-clean done marker=" + marker);
+            return;
+        }
+
+        SharedPreferences p = c.getSharedPreferences(NfRoot.PREFS, 0);
+        final String size = p.getString("res_perm_size", "");
+        final String dpi = p.getString("res_perm_dpi", "");
+        final String boot = bootId();
+        log(c, "boot-perm-start size=" + size + " dpi=" + dpi + " marker=" + marker);
+        NfResolutionGuard.stop(c, true);
+        if (!NfResolutionGuard.waitBootReset(c, 15000, boot)) {
+            log(c, "boot-perm-abort boot-reset-handshake-timeout");
+            failBootPermanent(c, "perm-boot-handshake-failed");
+            return;
+        }
+        final NfResolution.State before = read();
+        if (before.ok && (before.sizeForced || before.dpiForced)) {
+            resetDefaultAndVerify(c, "perm-boot-preclean");
+        }
+        if (!NfResolutionGuard.start(c, 0L, 600)) {
+            log(c, "boot-perm-abort guard-start-failed");
+            failBootPermanent(c, "perm-boot-guard-failed");
+            return;
+        }
+        String err = apply(size, dpi);
+        try { Thread.sleep(900L); } catch (Throwable ignored) {}
+        NfResolution.State after = read();
+        boolean ok = after != null && after.ok && matches(after, size, dpi);
+        log(c, "boot-perm-apply ok=" + ok + " err=" + (err == null ? "" : err.replace('\n', ' '))
+                + " actual=" + (after == null ? "null" : (after.w + "x" + after.h + "@" + after.dpi
+                + " forced=" + after.sizeForced + "/" + after.dpiForced)));
+        if (!ok) {
+            failBootPermanent(c, "perm-boot-apply-failed");
+            return;
+        }
+        NfResolutionGuard.stop(c, true); // 只清本次守护标记，保留永久标记供下次开机先复位
+        NfResolutionGuard.startPermanentEscape(c, 10);
+        p.edit().remove("res_session_active").remove("res_session_until").remove("res_boot_id")
+                .remove("pending_until").remove("pending_size").remove("pending_dpi").remove("prev_wm")
+                .apply();
+        log(c, "boot-perm-applied size=" + size + " dpi=" + dpi);
+    }
+
+    static boolean matches(State s, String size, String dpi) {
+        if (s == null || !s.ok) return false;
+        String sz = size == null ? "" : size.trim();
+        if (sz.isEmpty()) {
+            if (s.sizeForced) return false;
+        } else {
+            Matcher m = Pattern.compile("^(\\d+)x(\\d+)$").matcher(sz);
+            if (!m.matches()) return false;
+            int w = Integer.parseInt(m.group(1));
+            int h = Integer.parseInt(m.group(2));
+            if (!s.sizeForced || s.w != w || s.h != h) return false;
+        }
+        String dp = dpi == null ? "" : dpi.trim();
+        if (dp.isEmpty() || "0".equals(dp) || "default".equals(dp)) {
+            if (s.dpiForced) return false;
+        } else {
+            int d;
+            try { d = Integer.parseInt(dp); } catch (Throwable t) { return false; }
+            if (!s.dpiForced || s.dpi != d) return false;
+        }
         return true;
     }
 
+    private static void failBootPermanent(Context c, String reason) {
+        resetDefaultAndVerify(c, reason);
+        NfResolutionGuard.stop(c, true);
+        clearResolutionPrefs(c);
+        NfResolutionGuard.clearPermanentMarker(c);
+        log(c, "boot-perm-disabled reason=" + reason);
+    }
+
+    /** 清本次会话/旧字段，保留永久生效配置（用于永久模式自身状态切换）。 */
+    static void clearSessionPrefs(Context c) {
+        if (c == null) return;
+        c.getSharedPreferences(NfRoot.PREFS, 0).edit()
+                .remove("res_size").remove("res_dpi")
+                .remove("pending_until").remove("prev_wm")
+                .remove("pending_size").remove("pending_dpi")
+                .remove("res_session_active").remove("res_session_until")
+                .remove("res_boot_id").remove("res_session_size").remove("res_session_dpi")
+                .apply();
+    }
+
+    static void clearResolutionPrefs(Context c) {
+        clearSessionPrefs(c);
+        if (c == null) return;
+        c.getSharedPreferences(NfRoot.PREFS, 0).edit()
+                .remove("res_active_size").remove("res_active_dpi")
+                .remove("res_perm_enabled").remove("res_perm_size").remove("res_perm_dpi")
+                .apply();
+    }
+
     static void reapplyBoot(Context c) {
-        ensureApplied(c);
+        onBootCompleted(c);
+    }
+
+    // ---------- 持久日志（App 私有 files/nf_res.log） ----------
+
+    static void log(Context c, String msg) {
+        String line = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date())
+                + " " + (msg == null ? "" : msg);
+        try { android.util.Log.i("NfRes", line); } catch (Throwable ignored) {}
+        if (c == null) return;
+        synchronized (LOG_LOCK) {
+            File f = new File(c.getFilesDir(), "nf_res.log");
+            try {
+                if (f.length() > 256 * 1024) {
+                    File old = new File(c.getFilesDir(), "nf_res.old.log");
+                    if (old.exists()) old.delete();
+                    f.renameTo(old);
+                }
+                try (FileOutputStream out = new FileOutputStream(f, true)) {
+                    out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Throwable ignored) {}
+        }
     }
 }

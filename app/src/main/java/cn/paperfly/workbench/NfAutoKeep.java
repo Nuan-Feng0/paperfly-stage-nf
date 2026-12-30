@@ -32,7 +32,7 @@ final class NfAutoKeep {
                 NfPowerOverlayService.sync(c);
             }
             if (NfScreenStrategy.bootOrientation(c)) {
-                NfResolution.ensureApplied(c);
+                // 分辨率已改为仅本次开机生效，自动保持只守护方向
                 NfScreenStrategy.enforceOrientation(c);
             }
         }

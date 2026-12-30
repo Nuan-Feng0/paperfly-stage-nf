@@ -14,6 +14,7 @@ final class WorkbenchDialog extends Dialog {
     private final Activity activity;
     private final Panel panel;
     private final LinearLayout heading, headingWords, stickyHeader, footer;
+    private TextView subtitleView;
     private final ScrollView scrollView;
     private final View bottomScrollFade;
     private final ImageButton backButton;
@@ -59,7 +60,7 @@ final class WorkbenchDialog extends Dialog {
         breadcrumbView.setVisibility(View.GONE);
         headingWords.addView(breadcrumbView);
         TextView name=WorkbenchUi.text(c,title,19,WorkbenchUi.INK);name.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));headingWords.addView(name);
-        if(subtitle!=null&&!subtitle.isEmpty()){TextView detail=WorkbenchUi.text(c,subtitle,12.5f,WorkbenchUi.MUTED_READABLE);detail.setPadding(0,dp(4),dp(4),0);detail.setMaxLines(2);detail.setLineSpacing(0f,1.2f);detail.setEllipsize(android.text.TextUtils.TruncateAt.END);headingWords.addView(detail);}
+        if(subtitle!=null&&!subtitle.isEmpty()){subtitleView=WorkbenchUi.text(c,subtitle,12.5f,WorkbenchUi.MUTED_READABLE);subtitleView.setPadding(0,dp(4),dp(4),0);subtitleView.setMaxLines(2);subtitleView.setLineSpacing(0f,1.2f);subtitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);headingWords.addView(subtitleView);}
         heading.addView(headingWords,new LinearLayout.LayoutParams(0,-2,1));ImageButton close=WorkbenchUi.iconButton(c,WorkbenchIcon.Kind.CLOSE,"关闭"+title);close.setBackground(WorkbenchUi.touch(c,WorkbenchUi.FIELD,20));close.setOnClickListener(v->dismiss());heading.addView(close,new LinearLayout.LayoutParams(dp(40),dp(40)));panel.addView(heading);
         stickyHeader=WorkbenchUi.column(c);stickyHeader.setVisibility(View.GONE);panel.addView(stickyHeader,new LinearLayout.LayoutParams(-1,-2));
         FrameLayout scrollContainer=new FrameLayout(c);
@@ -93,6 +94,7 @@ final class WorkbenchDialog extends Dialog {
         // Contrast comes from the panel and dim layer, not another whole-window blur.
         panel.setOnApplyWindowInsetsListener((v,insets)->{panel.post(this::fit);return insets;});
     }
+    void setSubtitle(CharSequence text){if(subtitleView==null)return;subtitleView.setText(text==null?"":text);subtitleView.setVisibility(text==null||text.length()==0?View.GONE:View.VISIBLE);}
     WorkbenchDialog anchoredTo(View view){anchor=view;centerAnchor=false;centerBelowAnchor=false;return this;}
     WorkbenchDialog anchoredBelowCentered(View view){anchor=view;centerAnchor=false;centerBelowAnchor=true;return this;}
     WorkbenchDialog anchoredCenter(View view){anchor=view;centerAnchor=true;centerBelowAnchor=false;return this;}

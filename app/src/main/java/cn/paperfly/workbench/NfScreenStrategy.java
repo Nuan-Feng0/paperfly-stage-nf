@@ -450,12 +450,9 @@ final class NfScreenStrategy {
         }
     }
 
-    /** 分辨率/方向两项里是否有需要自动保持的目标（有保存的分辨率/DPI 或非默认方向）。 */
+    /** 分辨率已改为仅本次开机生效，不再属于自动保持/跨开机恢复目标。 */
     static boolean hasOrientationTarget(Context c) {
-        SharedPreferences p = sp(c);
-        return !p.getString("res_size", "").isEmpty()
-                || !p.getString("res_dpi", "").isEmpty()
-                || orientMode(c) != 0;
+        return orientMode(c) != 0;
     }
 
     /** 运行期守护：方向被系统或其它应用改回时重新锁定（未启用无障碍时直接检查系统旋转设置）。 */
@@ -715,7 +712,7 @@ final class NfScreenStrategy {
     static void reapplyBoot(Context c) {
         repairHangState(c);
         if (bootOrientation(c)) {
-            NfResolution.reapplyBoot(c);
+            // 分辨率仅本次开机生效，这里只恢复方向，不再重下发分辨率
             reapplyOrientation(c);
         }
         if (bootHang(c) && enabled(c)) NfHangService.start(c);
