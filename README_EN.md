@@ -8,7 +8,7 @@ All original modes and entries are kept; the NF edition adds frame-rate limiting
 <p>
   <img src="https://img.shields.io/badge/Android-10%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 10+" />
   <img src="https://img.shields.io/badge/package-cn.paperfly.workbench.nf-2563eb?style=flat-square" alt="Independent package" />
-  <img src="https://img.shields.io/badge/version-2.1.0--nf80-1b2029?style=flat-square" alt="2.1.0-nf80" />
+  <img src="https://img.shields.io/badge/version-2.1.0--nf81-1b2029?style=flat-square" alt="2.1.0-nf81" />
   <a href="https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest"><img src="https://img.shields.io/github/v/release/Nuan-Feng0/paperfly-stage-nf?style=flat-square&label=latest&color=1b2029" alt="Latest release" /></a>
 </p>
 
@@ -20,7 +20,7 @@ All original modes and entries are kept; the NF edition adds frame-rate limiting
 
 This is the **NF edition** of PaperFly Workbench. It uses its own package name `cn.paperfly.workbench.nf`, so it can coexist with the official app without touching its data. All original modes, floating capsules, cross-window drag, external display support and official entries are preserved. NF additions live under the original "Memory & Power" and "Help & Settings" panels and are prefixed with `N:`.
 
-- **Base**: official v2.1.0 (`2.1.0-nf80` is the 80th NF build)
+- **Base**: official v2.1.0 (`2.1.0-nf81` is the 81st NF build)
 - **System-level tweaks**: frame limit, power saving, resolution/orientation, keep-alive and cloning require Root (`su`)
 - **Permissions**: forced orientation and accessibility orientation optimization require the accessibility service; the outside overlay requires overlay permission
 
@@ -129,7 +129,7 @@ Available from "Help & Settings" or the Memory & Power panel. After boot, a low-
 
 ### Resolution, orientation & display
 
-- **Resolution manager**: collapsed-by-default drawer showing the current resolution/DPI summary; expand for presets, custom width/height/DPI, reset/apply and orientation controls. Opening the panel never runs an automatic 144×144 probe; "Probe minimum" is manual and guarded
+- **Resolution manager**: collapsed-by-default drawer showing the current resolution/DPI summary; expand for presets, custom width/height/DPI, reset/apply and orientation controls. Opening the panel never runs an automatic 144×144 probe; "Probe minimum" is manual and guarded; "Reset default" only asks for a normal confirmation and immediately restores the device default without entering the 30-second confirm/keep flow; after a resolution change both the overlay and Activity panels are rebuilt at the new configuration
 - **Current boot by default, optional permanent mode**: system resolution / DPI changes are not persisted across reboot by default. Only after applying and tapping "Keep" does the resolution drawer show "Make permanent"; after a second confirmation, each boot starts by restoring the safe default through the early-boot script, then the app reapplies the retained spec and verifies it by read-back. Any failure restores the default and disables permanent mode. Within the first 10 seconds after boot in permanent mode, one Volume Down press cancels permanent mode and restores the default
 - **30-second confirm & 10-minute guard window**: without confirmation the resolution is restored after 30 seconds; after confirming, one Volume Up / Volume Down / Power press or screen-off within 10 minutes restores the default and clears the session (not applied automatically in permanent mode)
 - **Independent root guard**: a root guard must be running before any `wm` change; app kill / crash, probe failure or guard-start failure restores and verifies the default. A single Volume Down press triggers recovery during the guard window
@@ -168,7 +168,7 @@ Available from "Help & Settings" or the Memory & Power panel. After boot, a low-
 > [!WARNING]
 > The package name is `cn.paperfly.workbench.nf`. It coexists with the official app and does not overwrite official data. Install the NF APK; do not mix it with an official update.
 
-1. **Download & install**: get `纸飞工作台-NF版-*.apk` from [GitHub Releases](https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest) (current `2.1.0-nf80`, versionCode `2080`).
+1. **Download & install**: get `纸飞工作台-NF版-*.apk` from [GitHub Releases](https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest) (current `2.1.0-nf81`, versionCode `2081`).
 2. **Activate the service**: follow the on-screen wireless-debugging pairing; Android 10 can use USB or Shizuku. Root activation supports Android 11+ under the primary user.
 3. **Start using**: after activation, add apps as in the original app; NF entries are under "Memory & Power" and "Help & Settings → N: NF Settings".
 

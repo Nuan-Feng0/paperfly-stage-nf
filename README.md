@@ -8,7 +8,7 @@
 <p>
   <img src="https://img.shields.io/badge/Android-10%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 10 及以上" />
   <img src="https://img.shields.io/badge/%E5%8C%85%E5%90%8D-cn.paperfly.workbench.nf-2563eb?style=flat-square" alt="独立包名" />
-  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-2.1.0--nf80-1b2029?style=flat-square" alt="2.1.0-nf80" />
+  <img src="https://img.shields.io/badge/%E7%89%88%E6%9C%AC-2.1.0--nf81-1b2029?style=flat-square" alt="2.1.0-nf81" />
   <a href="https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest"><img src="https://img.shields.io/github/v/release/Nuan-Feng0/paperfly-stage-nf?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=1b2029" alt="最新版本" /></a>
 </p>
 
@@ -20,7 +20,7 @@
 
 这是纸飞工作台官方版之外的 **NF 增强版**：包名独立为 `cn.paperfly.workbench.nf`，可以和官方版同时安装、互不覆盖数据。官方原版的七种模式、快捷胶囊、跨窗拖放、外接显示器以及全部原有入口都保留；NF 新增功能统一挂在原版界面的「内存与功耗」和「帮助与设置」里，多数带 `N:` 前缀，方便一眼区分。
 
-- **基准版本**：官方 v2.1.0（`2.1.0-nf80` 为 NF 第 80 版）
+- **基准版本**：官方 v2.1.0（`2.1.0-nf81` 为 NF 第 81 版）
 - **系统级增强**：限帧、省电、分辨率与方向、挂机、多开等依赖 Root 的功能走 `su`
 - **权限提示**：强制横竖屏及无障碍方向优化需要无障碍服务；应用外悬浮浮标需要悬浮窗权限
 
@@ -129,7 +129,7 @@
 
 ### 分辨率、屏幕方向与显示
 
-- **分辨率管理**：默认收起为抽屉，仅显示当前分辨率与 DPI 摘要，展开后才显示推荐比例 / 档位卡 / 宽高 DPI / 恢复默认 / 应用与屏幕方向；**打开面板只读缓存，不再自动执行 144×144 探测**，需要时手动点「试探下限」（有独立守护与恢复校验）
+- **分辨率管理**：默认收起为抽屉，仅显示当前分辨率与 DPI 摘要，展开后才显示推荐比例 / 档位卡 / 宽高 DPI / 恢复默认 / 应用与屏幕方向；**打开面板只读缓存，不再自动执行 144×144 探测**，需要时手动点「试探下限」（有独立守护与恢复校验）；点「恢复默认」只弹普通确认框，确认后直接复位设备默认，不再进入 30 秒待确认/保留流程；分辨率变化后悬浮窗面板与 Activity 面板都会按新配置重建刷新
 - **默认仅本次开机生效，可选永久生效**：系统分辨率 / DPI 改动默认不跨重启，重启后恢复设备默认；应用并点击「保留」后，分辨率抽屉底部才会出现「设为永久生效」，二次确认后每次开机都由早启脚本先复位到安全默认，再由 App 重下发已保留规格并回读校验；任一步失败会自动恢复默认并关闭永久生效。永久生效开机后前 10 秒内按一次音量减可紧急取消永久并恢复默认
 - **30 秒确认与 10 分钟保护窗**：应用后 30 秒内不确认自动恢复默认；确认后 10 分钟保护窗内，音量加 / 音量减 / 电源键 / 息屏任一触发都恢复默认并清除会话（永久生效模式下不自动复位）
 - **独立 Root 守护**：改分辨率前必须由独立 root 守护就绪，才允许执行 `wm`；App 被杀、崩溃、探测失败或守护启动失败时自动复位并校验，连续按一次音量减即可恢复默认
@@ -168,7 +168,7 @@
 > [!WARNING]
 > 本版包名为 `cn.paperfly.workbench.nf`，与官方版共存、不覆盖官方数据；请下载 NF 版 APK 安装，不要与官方版混装升级。
 
-1. **下载安装**：前往 [GitHub Releases](https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest) 下载 `纸飞工作台-NF版-*.apk`（当前版本 `2.1.0-nf80`，versionCode `2080`），直接安装即可。
+1. **下载安装**：前往 [GitHub Releases](https://github.com/Nuan-Feng0/paperfly-stage-nf/releases/latest) 下载 `纸飞工作台-NF版-*.apk`（当前版本 `2.1.0-nf81`，versionCode `2081`），直接安装即可。
 2. **激活服务**：按界面提示使用无线调试配对；Android 10 可用电脑 USB 或 Shizuku 激活。Root 激活在系统主用户下支持 Android 11 及以上。
 3. **开始使用**：激活成功后按原版流程添加应用；在新版原版界面里的「内存与功耗」「帮助与设置 → N: NF设置」即可找到 NF 的全部增强入口。
 

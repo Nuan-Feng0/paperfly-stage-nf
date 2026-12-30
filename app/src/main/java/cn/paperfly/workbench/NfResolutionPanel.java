@@ -103,6 +103,21 @@ final class NfResolutionPanel {
         return d != null && d.isShowing();
     }
 
+    /** 当前显示的是否为应用外悬浮窗面板（不是 Activity 内面板）。 */
+    static boolean isOverlayShowing() {
+        WorkbenchDialog d = panelDialog == null ? null : panelDialog.get();
+        if (d == null || !d.isShowing()) return false;
+        Activity host = panelHost == null ? null : panelHost.get();
+        return host == null;
+    }
+
+    /** 应用外待确认弹窗是否正在显示（用于避免配置变化时重建面板盖到弹窗上面）。 */
+    static boolean isPendingOverlayShowing() {
+        android.app.Dialog d = pendingDialog == null ? null : pendingDialog.get();
+        Activity host = pendingHost == null ? null : pendingHost.get();
+        return host == null && d != null && d.isShowing();
+    }
+
     static void show(Activity activity) {
         show(activity, null);
     }
@@ -138,22 +153,23 @@ final class NfResolutionPanel {
         Context ui = context instanceof Activity ? context.getApplicationContext() : context;
         WorkbenchDialog existing = panelDialog == null ? null : panelDialog.get();
         NfResolutionPanel oldPanel = panelRef == null ? null : panelRef.get();
-        if (existing != null && existing.isShowing()) {
-            if (oldPanel != null) oldPanel.exitCallback = null;
-            try { existing.dismiss(); } catch (Throwable ignored) {}
-        }
+        if (oldPanel != null) oldPanel.exitCallback = null;
         NfResolutionPanel panel = new NfResolutionPanel(ui, true);
         panel.exitCallback = onExit;
         panelDialog = new java.lang.ref.WeakReference<>(panel.dialog);
         panelRef = new java.lang.ref.WeakReference<>(panel);
         panelHost = null;
         if (presenter != null) {
+            // 先把新面板交给宿主换页，宿主会安全替换旧窗口；避免旧面板 dismiss 回调先把旧配置根面板拉出来
             presenter.accept(panel.dialog);
             if (!panel.dialog.isShowing()) {
                 try { panel.dialog.show(); } catch (Throwable ignored) {}
             }
         } else {
             panel.dialog.show();
+        }
+        if (existing != null && existing != panel.dialog && existing.isShowing()) {
+            try { existing.dismiss(); } catch (Throwable ignored) {}
         }
         panel.applyMin(NfResolution.cachedMin(context.getApplicationContext()));
         panel.loadState();
@@ -1548,6 +1564,7 @@ private NfResolutionPanel(Context context, boolean overlay) {
         }
         beginApplyTarget(tw, th, td);
         SharedPreferences prefs = context.getSharedPreferences(NfRoot.PREFS, 0);
+        boolean reopenInActivity = !overlay && activity != null;
         if (w.length() > 0) {
             prefs.edit().putBoolean("res_draft_valid", true)
                     .putString("res_draft_w", w).putString("res_draft_h", h)
@@ -1555,19 +1572,23 @@ private NfResolutionPanel(Context context, boolean overlay) {
                     .putBoolean("res_draft_dpi_auto", dpiAuto)
                     .putBoolean("res_auto_ratio", cbAuto.isChecked())
                     .putBoolean("res_land_ratio", cbLand.isChecked())
-                    .putBoolean("res_reopen", true).apply();
+                    .putBoolean("res_reopen", reopenInActivity).apply();
         } else {
             prefs.edit().remove("res_draft_valid")
                     .putBoolean("res_auto_ratio", cbAuto.isChecked())
                     .putBoolean("res_land_ratio", cbLand.isChecked())
-                    .putBoolean("res_reopen", true).apply();
+                    .putBoolean("res_reopen", reopenInActivity).apply();
         }
         applyResolutionAndFollowUp(size, dpi);
     }
 
     private void applyResolutionAndFollowUp(final String size, final String dpi) {
+        final boolean overlayFlow = overlay || activity == null;
+        if (overlayFlow && context instanceof NfPowerOverlayService) {
+            ((NfPowerOverlayService) context).beginResolutionOverlayTransition();
+        }
         if (dialog.isShowing()) dialog.dismiss();
-        if (!overlay && activity != null) {
+        if (!overlayFlow && activity != null) {
             final Activity a = activity;
             a.getWindow().getDecorView().post(() -> {
                 NfApp.applyResolution(a, size, dpi);
@@ -1577,10 +1598,11 @@ private NfResolutionPanel(Context context, boolean overlay) {
                 }, 900L);
             });
         } else {
-            final Context app = context.getApplicationContext();
+            final Context ui = context;
+            final Context app = ui.getApplicationContext();
             MAIN.post(() -> {
                 NfApp.applyResolution(app, size, dpi);
-                MAIN.postDelayed(() -> postShowPendingOverlayWhenSettled(app, 0), 900L);
+                MAIN.postDelayed(() -> postShowPendingOverlayWhenSettled(ui, 0), 900L);
             });
         }
     }
@@ -1598,20 +1620,63 @@ private NfResolutionPanel(Context context, boolean overlay) {
                     if (dialog.isShowing()) dialog.dismiss();
                     return;
                 }
-                doResetDefault();
+                if (st != null && st.ok) {
+                    physW = st.physW;
+                    physH = st.physH;
+                    physDpi = st.physDpi;
+                }
+                confirmResetDefault();
             });
         }, "nf-res-check").start();
     }
 
+    /** 恢复默认只做普通确认：确认后直接复位到设备默认，不走 30 秒待确认/保留流程。 */
+    private void confirmResetDefault() {
+        WorkbenchDialog d = newPanelDialog("恢复默认分辨率？", "将立即恢复为设备默认，并取消当前永久生效。");
+        if (physW > 0 && physH > 0 && physDpi > 0) {
+            TextView body = WorkbenchUi.text(context, "设备默认：" + physW + "×" + physH + " / " + physDpi + " dpi",
+                    13, WorkbenchUi.MUTED);
+            body.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(dp(6), dp(6), dp(6), dp(8));
+            d.body.addView(body, lp);
+        }
+        d.action("取消", false, d::dismiss);
+        d.action("确认恢复", true, () -> {
+            d.dismiss();
+            doResetDefault();
+        });
+        d.show();
+    }
+
     private void doResetDefault() {
+        if (applying) return;
         applying = true;
+        final boolean overlayFlow = overlay || activity == null;
         beginApplyTarget(physW, physH, physDpi);
         context.getSharedPreferences(NfRoot.PREFS, 0).edit()
                 .remove("res_draft_valid")
                 .putBoolean("res_auto_ratio", cbAuto.isChecked())
                 .putBoolean("res_land_ratio", cbLand.isChecked())
-                .putBoolean("res_reopen", true).apply();
-        applyResolutionAndFollowUp("", "");
+                .putBoolean("res_reopen", !overlayFlow).apply();
+        final Context app = context.getApplicationContext();
+        if (overlayFlow) {
+            final Context ui = context;
+            if (ui instanceof NfPowerOverlayService) {
+                ((NfPowerOverlayService) ui).beginResolutionOverlayTransition();
+            }
+            if (dialog.isShowing()) dialog.dismiss();
+            NfApp.clearOverride(app);
+            MAIN.postDelayed(() -> postReopenOverlayAfterReset(ui, 0), 500L);
+        } else if (activity != null) {
+            final Activity a = activity;
+            if (dialog.isShowing()) dialog.dismiss();
+            NfApp.clearOverride(app);
+            reopenTarget = new java.lang.ref.WeakReference<>(a);
+            scheduleReopen(a, 0);
+        } else {
+            NfApp.clearOverride(app);
+        }
     }
 
     // ---------- 应用后的 30 秒确认框（Activity 重建后会重新挂上） ----------
@@ -1731,14 +1796,32 @@ private NfResolutionPanel(Context context, boolean overlay) {
     }
 
     private static void postShowPendingOverlayWhenSettled(final Context context, final int attempt) {
-        SharedPreferences prefs = context.getSharedPreferences(NfRoot.PREFS, 0);
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        SharedPreferences prefs = app.getSharedPreferences(NfRoot.PREFS, 0);
         long until = prefs.getLong("pending_until", 0L);
         if (until <= System.currentTimeMillis()) return;
-        if (!overlayConfigSettled(context) && attempt < 30) {
+        if (!overlayConfigSettled(app) && attempt < 30) {
             MAIN.postDelayed(() -> postShowPendingOverlayWhenSettled(context, attempt + 1), 300L);
             return;
         }
-        showPendingOverlay(context);
+        // 悬浮窗面板与确认弹窗分开刷新：先按新分辨率/密度重建策略悬浮面板，再显示确认弹窗
+        if (context instanceof NfPowerOverlayService) {
+            ((NfPowerOverlayService) context).reopenResolutionOverlayPanel();
+        }
+        showPendingOverlay(app);
+    }
+
+    private static void postReopenOverlayAfterReset(final Context context, final int attempt) {
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        if (!overlayConfigSettled(app) && attempt < 30) {
+            MAIN.postDelayed(() -> postReopenOverlayAfterReset(context, attempt + 1), 250L);
+            return;
+        }
+        if (context instanceof NfPowerOverlayService) {
+            ((NfPowerOverlayService) context).reopenResolutionOverlayPanel();
+        }
     }
 
     private static boolean overlayConfigSettled(Context context) {

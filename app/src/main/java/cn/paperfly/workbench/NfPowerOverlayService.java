@@ -41,6 +41,20 @@ public class NfPowerOverlayService extends Service {
     private WorkbenchDialog menu;
     private NfOutsidePowerPanel panel;
     private boolean returnToRootOnDismiss;
+    private boolean suppressRootOnDismiss;
+    private final Runnable refreshMenuForConfig = () -> {
+        if (!active || hostForeground) return;
+        if (NfResolutionPanel.isPendingOverlayShowing()) return; // 确认弹窗在上，面板由待确认流程统一按新配置重建
+        if (NfResolutionPanel.isOverlayShowing()) {
+            NfResolution.log(this, "overlay-refresh config resolution-panel");
+            showStrategyMenu();
+            return;
+        }
+        if (panel != null && menu != null && menu == panel.dialog && menu.isShowing()) {
+            NfResolution.log(this, "overlay-refresh config root-panel");
+            showRootPanel();
+        }
+    };
     private int tickCount;
     private final PowerMonitorPolicy monitor = new PowerMonitorPolicy();
     private WindowManager wm;
@@ -314,12 +328,26 @@ public class NfPowerOverlayService extends Service {
         openMenu(next, false);
     }
 
+    /** 分辨率面板准备关闭并切换分辨率：这次 dismiss 不要自动拉起旧配置的根面板。 */
+    void beginResolutionOverlayTransition() {
+        if (menu != null && menu.isShowing()) suppressRootOnDismiss = true;
+    }
+
+    /** 分辨率配置生效后，按新尺寸/密度重建策略悬浮面板。 */
+    void reopenResolutionOverlayPanel() {
+        suppressRootOnDismiss = false;
+        if (!active || hostForeground || !wanted(this)) return;
+        NfResolution.log(this, "overlay-refresh reopen-strategy");
+        showStrategyMenu();
+    }
+
     private void openMenu(WorkbenchDialog next, boolean backToRoot) {
         if (next == null) return;
         WorkbenchDialog old = menu;
         menu = next;
         menuVisible = true;
         returnToRootOnDismiss = backToRoot;
+        suppressRootOnDismiss = false;
         if (old != null && old != next && old.isShowing()) {
             try { old.dismiss(); } catch (Throwable ignored) {}
         }
@@ -330,6 +358,10 @@ public class NfPowerOverlayService extends Service {
             menuVisible = false;
             boolean back = returnToRootOnDismiss;
             returnToRootOnDismiss = false;
+            if (suppressRootOnDismiss) {
+                suppressRootOnDismiss = false;
+                back = false;
+            }
             if (back && !hostForeground && wanted(NfPowerOverlayService.this)) {
                 showRootPanel();
                 return;
@@ -519,6 +551,8 @@ public class NfPowerOverlayService extends Service {
             applyOverlayVisibility();
             overlay.post(this::clampOverlayPosition);
         }
+        main.removeCallbacks(refreshMenuForConfig);
+        main.postDelayed(refreshMenuForConfig, 250L);
     }
 
     @Override public void onDestroy() {
@@ -531,6 +565,8 @@ public class NfPowerOverlayService extends Service {
         if (current == this) current = null;
         main.removeCallbacks(tick);
         main.removeCallbacks(hideToast);
+        main.removeCallbacks(refreshMenuForConfig);
+        suppressRootOnDismiss = false;
         if (toastView != null) {
             try { wm.removeView(toastView); } catch (Throwable ignored) {}
             toastView = null;
